@@ -116,7 +116,7 @@ for pkt in client.poll_outbound() {
 
 以下为本机（Windows AMD64，MoonBit `moon 0.1.20261119` / `moonc v0.10.22`，MSVC `14.44`）12 项基准实测结果（可通过 `moon bench bench` 复现）：
 
-> **工具链版本被 CI 断言**：`moon version --all` 必须包含 `0.1.20261119`，断言写在 `.github/workflows/ci.yml`、`pages.yml`、`consumer-verify.yml` 的安装步骤之后，版本漂移会直接让构建失败（同时提示去哪里改），避免「换了工具链再对比基准」的失真。
+> **工具链版本记录**：CI 执行 `moon version --all` 记录实际版本；与本文档记录的 `0.1.20261119` 不一致时输出 `::warning::`（不阻断）。原因：MoonBit 官方分发只提供 `latest` 通道，无法固定安装指定版本。
 
 | # | 基准项 | Wasm (`mean ± σ`) | JS (`mean ± σ`) | Native MSVC (`mean ± σ`) |
 | :---: | :--- | ---: | ---: | ---: |
