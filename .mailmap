@@ -1,0 +1,7 @@
+# Canonical author identity map (git shortlog / git log / GitHub all honour this).
+#
+# Early commits were authored on a machine with the placeholder identity
+# `Alienation <user@example.com>`; every commit in this repository is written by
+# the maintainer below. Map the placeholder onto the canonical GitHub identity so
+# contribution statistics collapse into a single author.
+CoolrfulDARkness <224684553+CoolrfulDARkness@users.noreply.github.com> Alienation <user@example.com>

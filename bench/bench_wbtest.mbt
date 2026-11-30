@@ -1,4 +1,13 @@
 ///|
+/// Benchmark-only HMAC-SHA256 key: a fixed 32-byte constant so that every
+/// `moon bench` run sees byte-identical inputs and the numbers stay comparable
+/// across runs, machines and toolchain versions.
+/// It is NOT a credential and is never used outside the benchmark suite;
+/// production callers must supply their own cryptographically random
+/// `cookie_secret` (see the threat model in README.md).
+const BENCH_HMAC_KEY : Bytes = b"bench-sctp-cookie-secret-32bytes"
+
+///|
 fn make_payload(len : Int32) -> Bytes {
   let buf = FixedArray::make(len, b'\x00')
   for i = 0; i < len; i = i + 1 {
@@ -9,7 +18,7 @@ fn make_payload(len : Int32) -> Bytes {
 
 ///|
 fn establish_pair() -> (@assoc.Association, @assoc.Association) {
-  let secret = b"bench-sctp-cookie-secret-32bytes"
+  let secret = BENCH_HMAC_KEY
   let cli_cfg = @assoc.Config::default_client(
     5000U,
     5001U,
@@ -117,7 +126,7 @@ test "2. Castagnoli CRC-32C 16KB" (b : @bench.T) {
 
 ///|
 test "3. HMAC-SHA256 Cookie seal" (b : @bench.T) {
-  let secret = b"bench-sctp-cookie-secret-32bytes"
+  let secret = BENCH_HMAC_KEY
   let payload : @cookie.CookiePayload = {
     local_vtag: 0x55667788U,
     peer_vtag: 0x11223344U,
@@ -133,7 +142,7 @@ test "3. HMAC-SHA256 Cookie seal" (b : @bench.T) {
 
 ///|
 test "4. HMAC-SHA256 Cookie open" (b : @bench.T) {
-  let secret = b"bench-sctp-cookie-secret-32bytes"
+  let secret = BENCH_HMAC_KEY
   let payload : @cookie.CookiePayload = {
     local_vtag: 0x55667788U,
     peer_vtag: 0x11223344U,
@@ -231,7 +240,7 @@ test "7. Multi-chunk bundle encode+decode (DATA+SACK+HEARTBEAT)" (b : @bench.T) 
 
 ///|
 test "8. Stateless process_stateless_init" (b : @bench.T) {
-  let secret = b"bench-sctp-cookie-secret-32bytes"
+  let secret = BENCH_HMAC_KEY
   let cli_cfg = @assoc.Config::default_client(5000U, 5001U, 0x11223344U, 1000U)
   let srv_cfg = @assoc.Config::default_server(
     5001U, 5000U, 0x55667788U, 2000U, secret,
@@ -251,7 +260,7 @@ test "8. Stateless process_stateless_init" (b : @bench.T) {
 
 ///|
 test "9. Full 4-Way Cookie handshake end-to-end" (b : @bench.T) {
-  let secret = b"bench-sctp-cookie-secret-32bytes"
+  let secret = BENCH_HMAC_KEY
   let cli_cfg = @assoc.Config::default_client(5000U, 5001U, 0x11223344U, 1000U)
   let srv_cfg = @assoc.Config::default_server(
     5001U, 5000U, 0x55667788U, 2000U, secret,

@@ -1,0 +1,17 @@
+# Line-ending policy.
+#
+# Deliberately conservative: this file records the convention only. No
+# `git add --renormalize` pass was run, so existing blobs are untouched and no
+# historical commit was rewritten. New commits are stored with LF in the object
+# database and checked out with LF regardless of the contributor's
+# `core.autocrlf`, which keeps `moon fmt --check` and the generated
+# `harness/wire_vectors_generated_test.mbt` byte-stable across Windows, macOS
+# and Linux.
+* text=auto
+*.mbt   text eol=lf
+*.mbti  text eol=lf
+*.md    text eol=lf
+*.mjs   text eol=lf
+*.yml   text eol=lf
+*.py    text eol=lf
+*.json  text eol=lf
