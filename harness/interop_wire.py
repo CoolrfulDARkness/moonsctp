@@ -17,21 +17,30 @@ Phase 1 (MoonSCTP Wasm -> Independent Python Reference Dissector):
     strict 4-byte zero padding, TLV parameters, and every chunk payload field.
 
 Phase 2 (Independent Python RFC 9260 Packet Synthesizer -> MoonSCTP Wasm & JS):
-  - Independently synthesizes fresh random RFC 9260 / RFC 3758 wire packets
-    (including non-4B-aligned payloads, TSN 0xFFFFFFFF->0x00000000 wraparound,
-    multi-chunk bundling, Python-sealed 64B HMAC-SHA256 Cookie, FORWARD_TSN,
-    SACK Gap/Dup, HEARTBEAT, SHUTDOWN_COMPLETE, and ABORT).
+  - Independently synthesizes RFC 9260 / RFC 3758 wire packets (including
+    non-4B-aligned payloads, TSN 0xFFFFFFFF->0x00000000 wraparound, multi-chunk
+    bundling, Python-sealed 64B HMAC-SHA256 Cookie, FORWARD_TSN, SACK Gap/Dup,
+    HEARTBEAT, SHUTDOWN_COMPLETE, and ABORT).
   - Writes `harness/wire_vectors_generated_test.mbt` and executes
     `moon test --target wasm -d harness` and `--target js -d harness`.
+
+Determinism contract:
+  The synthesizer is seeded from a fixed default seed, so a plain
+  `python harness/interop_wire.py` is byte-for-byte reproducible and leaves the
+  working tree clean (the generated test is tracked). Pass `--seed N` for a
+  different reproducible corpus, or `--random` to draw a fresh unpredictable
+  seed from `secrets` for fuzzing (that run rewrites the tracked file).
 
 Exit code 0 iff all checks in both directions pass.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import hmac
 import os
+import random
 import secrets
 import shutil
 import struct
@@ -44,6 +53,46 @@ ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIR = ROOT / "harness"
 GENERATED_TEST = HARNESS_DIR / "wire_vectors_generated_test.mbt"
 BUILD_DIR = ROOT / "_build_harness"
+
+# Fixed default seed: a plain run must reproduce the committed corpus exactly so
+# the tracked generated test never turns into an unexplained dirty diff.
+DEFAULT_SEED = 20261119
+
+
+class ByteSource:
+    """Deterministic (seeded) or unpredictable (`--random`) byte source."""
+
+    def __init__(self, seed: int | None) -> None:
+        self.seed = seed
+        self._rng = None if seed is None else random.Random(seed)
+
+    def bytes(self, n: int) -> bytes:
+        if self._rng is None:
+            return secrets.token_bytes(n)
+        return self._rng.randbytes(n)
+
+    def label(self) -> str:
+        if self.seed is None:
+            return "--random (unseeded, secrets.token_bytes)"
+        return f"seed={self.seed}"
+
+
+def write_if_changed(path: Path, text: str) -> bool:
+    """Write `text` with LF endings only when the bytes on disk differ.
+
+    Returns True when the file was rewritten. Comparing bytes first keeps a
+    no-op run from touching mtime and keeps `git status` clean.
+    """
+    data = text.encode("utf-8")
+    try:
+        if path.read_bytes() == data:
+            return False
+    except FileNotFoundError:
+        pass
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    return True
+
 
 # SCTP Chunk Type Constants (RFC 9260 §3.2 & RFC 3758 §3.2)
 CHUNK_DATA = 0x00
@@ -346,7 +395,39 @@ def format_hex_mbt(hex_str: str, indent: str = "    ") -> str:
     return (" +\n" + indent).join(f'"{c}"' for c in chunks)
 
 
-def main() -> int:
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="MoonSCTP <-> independent Python RFC 9260 wire interop harness.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=lambda s: int(s, 0),
+        default=None,
+        help=f"integer seed for the synthesizer corpus (default: {DEFAULT_SEED})",
+    )
+    parser.add_argument(
+        "--random",
+        action="store_true",
+        help="draw an unpredictable seed from `secrets` (fuzzing; rewrites the tracked vector test)",
+    )
+    parser.add_argument(
+        "--keep-build",
+        action="store_true",
+        help="keep the temporary _build_harness directory",
+    )
+    args = parser.parse_args(argv)
+    if args.random and args.seed is not None:
+        parser.error("--random and --seed are mutually exclusive")
+    if args.random:
+        args.seed = None
+    elif args.seed is None:
+        args.seed = DEFAULT_SEED
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    rng = ByteSource(args.seed)
     moon = find_moon()
     env = os.environ.copy()
     env["PATH"] = str(Path(moon).parent) + os.pathsep + env.get("PATH", "")
@@ -354,6 +435,7 @@ def main() -> int:
     print("=== MoonSCTP <-> Independent Python RFC 9260 Wire Interop Harness ===")
     print(f"Python  : {sys.version.split()[0]}")
     print(f"MoonBit : {moon}")
+    print(f"Corpus  : {rng.label()}")
     print()
 
     results: list[tuple[str, bool, str]] = []
@@ -463,10 +545,10 @@ def main() -> int:
         # =====================================================================
         print("\n[Phase 2] Independent Python RFC 9260 Synthesizer -> MoonSCTP (Wasm & JS)")
 
-        py_secret = secrets.token_bytes(32)
-        py_rand_payload1 = secrets.token_bytes(19)  # non-4B multiple (19B -> 1B pad)
-        py_rand_payload2 = secrets.token_bytes(23)  # non-4B multiple (23B -> 1B pad)
-        py_hb_info = secrets.token_bytes(13)  # non-4B multiple (13B -> 3B pad)
+        py_secret = rng.bytes(32)
+        py_rand_payload1 = rng.bytes(19)  # non-4B multiple (19B -> 1B pad)
+        py_rand_payload2 = rng.bytes(23)  # non-4B multiple (23B -> 1B pad)
+        py_hb_info = rng.bytes(13)  # non-4B multiple (13B -> 3B pad)
         py_cookie = seal_cookie_py(
             py_secret,
             local_vtag=0xCAFEBABE,
@@ -543,14 +625,16 @@ def main() -> int:
         dissect_sctp_packet(py_pkt_init_ack)
         dissect_sctp_packet(py_pkt_ctrl)
 
-        py_crc_msg = secrets.token_bytes(77)
+        py_crc_msg = rng.bytes(77)
         py_crc_val = crc32c_bitwise(py_crc_msg)
 
         mbt_src = f'''// Auto-generated by harness/interop_wire.py (independent Python RFC 9260 synthesizer).
 // Verifies MoonSCTP packet decoding, re-encoding, bitwise CRC-32C, and HMAC-SHA256 Cookie.
+// Corpus: {rng.label()}. Regenerate deterministically with
+//   python harness/interop_wire.py --seed {DEFAULT_SEED}
 
 ///|
-fn hex_nibble(c : Int) -> Int {{
+fn hex_nibble(c : Int32) -> Int32 {{
   if c >= 0x30 && c <= 0x39 {{
     c - 0x30
   }} else if c >= 0x61 && c <= 0x66 {{
@@ -575,7 +659,7 @@ fn from_hex(s : String) -> Bytes {{
 }}
 
 ///|
-test "Python -> MoonSCTP: bitwise Castagnoli CRC-32C matches random 77B vector" {{
+test "Python -> MoonSCTP: bitwise Castagnoli CRC-32C matches seeded 77B vector" {{
   let msg = from_hex(
     {format_hex_mbt(py_crc_msg.hex())},
   )
@@ -625,7 +709,7 @@ test "Python -> MoonSCTP: bundled DATA(TSN wrap)+SACK+FORWARD_TSN decode & byte-
     @packet.Chunk::Sack({{
       cum_tsn_ack: 0xFFFFFFFFU,
       a_rwnd: 98304U,
-      gap_blocks: [{{ start: 3U, end: 5U }}],
+      gap_blocks: [{{ start: 3U, end: 5U, }}],
       dup_tsns: [0x00000002U],
     }}),
   )
@@ -633,7 +717,7 @@ test "Python -> MoonSCTP: bundled DATA(TSN wrap)+SACK+FORWARD_TSN decode & byte-
     pkt.chunks[3],
     @packet.Chunk::ForwardTsn({{
       new_cum_tsn: 0x00000001U,
-      streams: [{{ stream_id: 1U, stream_seq: 0U }}],
+      streams: [{{ stream_id: 1U, stream_seq: 0U, }}],
     }}),
   )
   // Byte-for-byte canonical re-encode check
@@ -642,7 +726,9 @@ test "Python -> MoonSCTP: bundled DATA(TSN wrap)+SACK+FORWARD_TSN decode & byte-
 
 ///|
 test "Python -> MoonSCTP: INIT_ACK + Python-sealed 64B HMAC-SHA256 Cookie & control bundle" {{
-  let secret = from_hex("{py_secret.hex()}")
+  let secret = from_hex(
+    "{py_secret.hex()}",
+  )
   let wire_iack = from_hex(
     {format_hex_mbt(py_pkt_init_ack.hex())},
   )
@@ -684,8 +770,13 @@ test "Python -> MoonSCTP: INIT_ACK + Python-sealed 64B HMAC-SHA256 Cookie & cont
   assert_eq(@packet.encode_packet(pkt_ctrl), wire_ctrl)
 }}
 '''
-        GENERATED_TEST.write_text(mbt_src, encoding="utf-8")
-        run_cmd([moon, "fmt", "harness"], cwd=ROOT, env=env)
+        if write_if_changed(GENERATED_TEST, mbt_src):
+            print(f"  [WRITE] {GENERATED_TEST.relative_to(ROOT).as_posix()} regenerated")
+            run_cmd([moon, "fmt", "harness"], cwd=ROOT, env=env)
+        else:
+            print(
+                f"  [SKIP] {GENERATED_TEST.relative_to(ROOT).as_posix()} already up to date"
+            )
 
         for target in ("wasm", "js"):
             res = run_cmd(
@@ -712,7 +803,7 @@ test "Python -> MoonSCTP: INIT_ACK + Python-sealed 64B HMAC-SHA256 Cookie & cont
         record("Interop Wire Harness", False, repr(exc))
         return 1
     finally:
-        if BUILD_DIR.exists() and "--keep-build" not in sys.argv:
+        if BUILD_DIR.exists() and not args.keep_build:
             shutil.rmtree(BUILD_DIR, ignore_errors=True)
 
     passed = sum(1 for _, ok, _ in results if ok)
