@@ -17,6 +17,7 @@ flowchart TD
         CMD["cmd/main (5-Stage CLI Demo)"]
         BENCH["bench (12-Case moon bench)"]
         HARNESS["harness (Python RFC 9260 Wire Interop)"]
+        WEBAPI["web_api (浏览器实验室 ESM 导出)"]
     end
 
     subgraph Core["Sans-I/O SCTP / PR-SCTP 关联状态机"]
@@ -51,12 +52,17 @@ flowchart TD
     HARNESS --> COOKIE
     HARNESS --> CRC
 
+    WEBAPI --> ROOT
+    WEBAPI --> ASSOC
+    WEBAPI --> PKT
+
     ASSOC --> PKT
     ASSOC --> COOKIE
-    ASSOC --> CRC
-
+    ASSOC -.->|仅测试依赖 for test| CRC
     PKT --> CRC
 ```
+
+> 依赖说明：`association/moon.pkg` 的**运行时**依赖只有 `cookie` 与 `packet`；`crc32c` 以 `for "test"` 形式引入，仅用于 `association/adversarial_test.mbt` 中独立复算报文校验和以验证篡改检测，生产路径的验签完全由 `@packet.decode_packet` 单次完成（见 §3.1）。
 
 ### 1.1 包职责与 `.mbti` 公共接口边界
 
@@ -67,7 +73,7 @@ flowchart TD
 | `crc32c` | 无 | `Crc32c`（`new`/`update`/`update_view`/`finalize`）、`crc32c`、`crc32c_view`、`sctp_packet_checksum` | 零依赖；`Crc32c` 内部寄存器 `state` 严格 `priv` 隐藏（`// private fields`），4×256 切片表为包私有常量 |
 | `cookie` | 无 | `COOKIE_WIRE_LEN`（64B）、`CookieError`（`InvalidLength`/`InvalidMac`/`Expired`）、`CookiePayload`（8 字段）、`sha256`、`hmac_sha256`、`ct_eq`、`seal_cookie`、`open_cookie` | 零依赖；`open_cookie` 先校验长度、再恒定时间验 HMAC、再校生命周期 |
 | `packet` | `crc32c` | 14 项 `CHUNK_*` 常量、4 项 `FLAG_DATA_*` 常量、`COMMON_HEADER_LEN`（12B）、`PacketError`（8 变体）、`Packet`、`Chunk`（14 类变体）及各 Chunk 结构体、`encode_packet`、`decode_packet`、RFC 1982 `tsn_lt`/`tsn_le`/`tsn_gt`/`tsn_ge`/`tsn_diff`/`ssn_lt`/`ssn_le`/`ssn_inc` | 纯无状态线级编解码，严格校验小端 CRC-32C、4B 边界与未知 Chunk 策略 |
-| `association` | `crc32c`, `cookie`, `packet` | `DEFAULT_*` 常量、`AssocError`（6 变体）、`AssocState`（8 状态）、`ReliabilityPolicy`（`Reliable`/`MaxRetransmits`/`TimedMs`）、`SendOptions`、`DeliveredMessage`、`Event`（6 变体）、`Config`（`default_client`/`default_server`）、`AssocStats`、`Association`（`new_client`/`new_server`/`process_stateless_init`/`connect`/`handle_packet`/`send`/`send_heartbeat`/`tick`/`poll_outbound`/`shutdown`/`abort`/`state`/`stats`） | `Association` 全部内部状态字段（发送队列、接收队列、`cookie_secret`、重放缓存、拥塞窗口、RTO、VTag）严格 `priv` 隐藏（`// private fields`） |
+| `association` | `cookie`, `packet`（`crc32c` 仅 `for "test"`） | `DEFAULT_*` 常量、`AssocError`（6 变体）、`AssocState`（8 状态）、`ReliabilityPolicy`（`Reliable`/`MaxRetransmits`/`TimedMs`）、`SendOptions`、`DeliveredMessage`、`Event`（6 变体）、`Config`（`default_client`/`default_server`）、`AssocStats`、`Association`（`new_client`/`new_server`/`process_stateless_init`/`connect`/`handle_packet`/`send`/`send_heartbeat`/`tick`/`poll_outbound`/`shutdown`/`abort`/`state`/`stats`） | `Association` 全部内部状态字段（发送队列、接收队列、`cookie_secret`、重放缓存、拥塞窗口、RTO、VTag）严格 `priv` 隐藏（`// private fields`） |
 | `moonsctp`（根门面） | `association`, `cookie`, `packet`, `crc32c` | 顶层便捷入口：`crc32c`、`seal_cookie`、`open_cookie`、`encode_packet`、`decode_packet`、`new_client`、`new_server`、`process_stateless_init`、`client_config`、`server_config`、`reliable_opts`、`unordered_opts`、`partial_retransmit_opts`、`partial_timed_opts`、`run_handshake_loop` | 面向 `mooncakes.io` 用户的低门槛统一导入面 |
 
 ---

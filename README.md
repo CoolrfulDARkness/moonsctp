@@ -1,6 +1,8 @@
 # moonsctp
 
-**纯 MoonBit、零 C/FFI 依赖、Sans-I/O 架构的 IETF RFC 9260（SCTP）与 RFC 3758（PR-SCTP）多流可靠传输协议栈**
+**纯 MoonBit 实现、Sans-I/O 架构的 IETF RFC 9260（SCTP）与 RFC 3758（PR-SCTP）多流可靠传输协议栈**
+
+> **「零 C/FFI」的准确表述**：项目源码零 C/FFI 绑定（不含 FFI 声明、不链接任何第三方 C 库）；native 产物仅链接 MoonBit 工具链自带的标准 runtime（含 socket/iocp 等运行时源）。
 
 > MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（4 路切片查表）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
 
@@ -15,7 +17,7 @@
 
 ## 核心特性
 
-- **零外部依赖、零 FFI、零 `unsafe`、纯 Sans-I/O**：状态机仅消费/产出 `Bytes` 报文与显式 `now_ms : UInt64` 时钟，不耦合任何 OS Socket 或线程模型，无缝适配 `moonbitlang/async`、Wasm 浏览器、边缘网关与确定性仿真测试。
+- **源码零外部依赖、零 FFI 绑定、零 `unsafe`、纯 Sans-I/O**：状态机仅消费/产出 `Bytes` 报文与显式 `now_ms : UInt64` 时钟，不耦合任何 OS Socket 或线程模型，无缝适配 `moonbitlang/async`、Wasm 浏览器、边缘网关与确定性仿真测试。（native 产物仅链接 MoonBit 工具链自带标准 runtime，见上方措辞说明。）
 - **高速 4 路切片查表 Castagnoli CRC-32C（`crc32c`）**：严格遵循 RFC 9260 Appendix B 小端校验和，Native 端吞吐高达 **875 MB/s**，Wasm 端 **652 MB/s**。
 - **无状态抗 SYN Flood 4-Way Cookie 握手（`cookie`）**：`process_stateless_init` 在收到合法 `COOKIE_ECHO` 前**零会话内存分配**，64 字节状态 Cookie 由纯 MoonBit HMAC-SHA256 保护、恒定时间验 MAC 并强制过期与防重放校验。
 - **全部 14 类 Chunk 精确线级编解码（`packet`）**：覆盖 `DATA`, `INIT`（含 `0xC000` Forward-TSN TLV）, `INIT_ACK`（含 `0x0007` Cookie TLV）, `SACK`, `HEARTBEAT`, `HEARTBEAT_ACK`, `ABORT`, `SHUTDOWN`, `SHUTDOWN_ACK`, `ERROR`, `COOKIE_ECHO`, `COOKIE_ACK`, `SHUTDOWN_COMPLETE` 与 `FORWARD_TSN`（`0xC0`），完整实现 RFC 9260 §3.2 未知 Chunk 高 2 位处理与 RFC 1982 32-bit TSN / 16-bit SSN 回绕算术。
@@ -112,7 +114,9 @@ for pkt in client.poll_outbound() {
 
 ## 三端实测性能基准（`moon bench`）
 
-以下为本机（Windows AMD64，MoonBit `v0.10.22`，MSVC `14.44`）12 项基准实测结果（可通过 `moon bench bench` 复现）：
+以下为本机（Windows AMD64，MoonBit `moon 0.1.20261119` / `moonc v0.10.22`，MSVC `14.44`）12 项基准实测结果（可通过 `moon bench bench` 复现）：
+
+> **工具链版本被 CI 断言**：`moon version --all` 必须包含 `0.1.20261119`，断言写在 `.github/workflows/ci.yml`、`pages.yml`、`consumer-verify.yml` 的安装步骤之后，版本漂移会直接让构建失败（同时提示去哪里改），避免「换了工具链再对比基准」的失真。
 
 | # | 基准项 | Wasm (`mean ± σ`) | JS (`mean ± σ`) | Native MSVC (`mean ± σ`) |
 | :---: | :--- | ---: | ---: | ---: |
@@ -175,3 +179,28 @@ moonsctp/
   3. 编译产物文件头部的署名横幅（由 `scripts/stamp-notices.mjs` 自动写入）；
   4. 演示页面页脚的 Apache-2.0 / `moonbitlang/core` / NOTICE 署名链接。
 - 本项目为对公开技术标准（RFC 9260、RFC 3758、RFC 6951、RFC 1982、RFC 2104、RFC 4231 等公开标准文本）的自主实现，未移植或改编任何第三方项目的源码；引用来源即上述公开标准文本。
+
+---
+
+## AI 辅助使用说明
+
+本项目在开发过程中使用了对话式大模型编程助手（Claude / GPT 类编码助手，配合命令行工具运行）。为便于评审与复核，如实说明参与范围与人工把关方式：
+
+- **参与环节**：协议编解码与状态机的骨架初稿、测试与对抗用例的扩写、`harness/interop_wire.py` 独立 Python 解包器初稿、文档与 README 措辞整理、CI 工作流配置初稿。
+- **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
+- **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
+  1. **RFC 官方向量对拍**：RFC 9260 Appendix B Castagnoli CRC-32C 官方向量（`0xE3069283`、`0x46DD794E`、`123456789` 等）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
+  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **55/55** 通过，0 警告。
+  3. **跨语言独立对拍**：零依赖 `python harness/interop_wire.py` 用 Python 标准库独立实现无表按位 CRC-32C 与 RFC 9260 解包器，双向 **10/10 PASSED**，并对规范重编码做逐字节校验。
+  4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。
+- **责任归属**：所有合入改动均经维护者审阅 diff 并通过上述门禁后才进入 `main`；AI 生成的内容不构成任何安全或正确性承诺，最终以测试与对拍结果为准。
+
+---
+
+## 作者 / 维护者
+
+- **作者 / 维护者**：GitHub [@CoolrfulDARkness](https://github.com/CoolrfulDARkness)（账号 ID `224684553`）
+- **仓库**：<https://github.com/CoolrfulDARkness/moonsctp>
+- **许可证**：Apache-2.0（全文见 [`LICENSE`](LICENSE)，第三方署名见 [`NOTICE`](NOTICE)）
+- **提交身份**：历史提交中出现的 `Alienation <user@example.com>` 是早期本地机器的占位身份，已通过根目录 [`.mailmap`](.mailmap) 归并到同一维护者，`git shortlog -sne` 只显示一个作者。
+
