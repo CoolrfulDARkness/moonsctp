@@ -29,6 +29,7 @@ jobs:
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
       - name: Report MoonBit toolchain version
+        shell: bash
         run: |
           # The MoonBit CDN only serves the `latest` channel (versioned tarball
           # URLs return 403), so the toolchain cannot be pinned at install time.
@@ -118,6 +119,7 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.moon\bin"
 
       - name: Report MoonBit toolchain version
+        shell: bash
         run: |
           # The MoonBit CDN only serves the `latest` channel (versioned tarball
           # URLs return 403), so the toolchain cannot be pinned at install time.
@@ -232,6 +234,7 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.moon\bin"
 
       - name: Report MoonBit toolchain version
+        shell: bash
         run: |
           # The MoonBit CDN only serves the `latest` channel (versioned tarball
           # URLs return 403), so the toolchain cannot be pinned at install time.
