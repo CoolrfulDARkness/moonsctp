@@ -13,3 +13,9 @@
 ## Independent Verification Baselines
 
 - `harness/interop_wire.py` uses Python 3 standard library only (`hashlib`, `hmac`, `struct`) to implement an independent bitwise Castagnoli CRC-32C calculator and RFC 9260 packet dissector for cross-language wire verification. No third-party C/Rust/Go SCTP source code is copied or linked into this repository.
+
+## Third-Party MoonBit Dependencies (example sub-modules only)
+
+- The core library published as `CoolrfulDARkness/moonsctp` has **zero external MoonBit dependencies** (standard library `moonbitlang/core` only).
+- The isolated example sub-modules `examples/consumer` and `examples/udp_tunnel` (each with its own `moon.mod`) additionally depend on the published `CoolrfulDARkness/moonsctp@0.2.0` (this project) and, for `udp_tunnel`, `moonbitlang/async@0.22.10` — Apache-2.0, Copyright International Digital Economy Academy (IDEA). `moonbitlang/async` ships **no NOTICE file**, so Apache-2.0 Section 4(d) imposes no additional attribution duty for it.
+- These sub-modules are resolved from mooncakes.io at build time and are never bundled into the root library, the `web_api` JS bundle, or the GitHub Pages artifact; their vendored copies live only in the git-ignored `.mooncakes/` directory (zero tracked third-party files in this repository).

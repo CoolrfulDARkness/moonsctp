@@ -56,7 +56,7 @@ const banner = `/*!
 mkdirSync(dirname(output), { recursive: true });
 const source = readFileSync(input, "utf8");
 const stamped =
-  source.startsWith("/*!") && source.includes("moonbitlang/core")
+  source.includes("Per Apache-2.0 Section 4(d)")
     ? source // already stamped; keep the script idempotent
     : banner + source;
 writeFileSync(output, stamped, "utf8");
