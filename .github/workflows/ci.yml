@@ -28,6 +28,15 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
+      - name: Assert pinned MoonBit toolchain version
+        shell: bash
+        run: |
+          moon version --all
+          if ! moon version --all | grep -q '0.1.20261119'; then
+            echo "::error::MoonBit toolchain mismatch: this repository is pinned to moon 0.1.20261119. Install that release, or bump the assertion in .github/workflows/ci.yml, pages.yml and consumer-verify.yml together with the version note in README.md."
+            exit 1
+          fi
+
       - name: Print toolchain versions
         run: |
           moon version --all
@@ -53,6 +62,26 @@ jobs:
       - name: Run test suite (Native)
         run: moon test --target native -d
 
+      - name: Verify NOTICE embeds the moonbitlang/core NOTICE verbatim
+        shell: bash
+        run: |
+          set -euo pipefail
+          core_notice="$HOME/.moon/lib/core/NOTICE"
+          if [ ! -f "$core_notice" ]; then
+            echo "::error::moonbitlang/core NOTICE not found at $core_notice - cannot verify Apache-2.0 §4(d) attribution."
+            exit 1
+          fi
+          # Body of the BEGIN/END block, minus decorative rules and blank lines.
+          awk '/^BEGIN verbatim copy of the moonbitlang\/core NOTICE file$/ { inside = 1; next }
+               /^END verbatim copy of the moonbitlang\/core NOTICE file$/ { inside = 0; next }
+               inside { print }' NOTICE | grep -vE '^[[:space:]]*$|^-{10,}$' > /tmp/notice_repo.txt
+          grep -vE '^[[:space:]]*$' "$core_notice" > /tmp/notice_core.txt
+          if ! diff -u /tmp/notice_core.txt /tmp/notice_repo.txt; then
+            echo "::error::NOTICE no longer embeds the installed moonbitlang/core NOTICE verbatim. Refresh the BEGIN/END block in NOTICE so the Apache-2.0 §4(d) attribution stays byte-exact."
+            exit 1
+          fi
+          echo "NOTICE matches $core_notice"
+
       - name: Run Python CRC-32C & RFC 9260 wire interop harness
         run: |
           if [ ! -f harness/interop_wire.py ]; then
@@ -60,6 +89,15 @@ jobs:
             exit 0
           fi
           python3 harness/interop_wire.py
+
+      - name: Assert the interop harness left the working tree clean
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::harness/interop_wire.py modified tracked files. The synthesizer must stay deterministic (default --seed) so wire_vectors_generated_test.mbt is reproducible."
+            git status --short
+            git diff
+            exit 1
+          fi
 
   windows:
     name: Windows (Wasm / JS / Native MSVC + Wire Interop)
@@ -77,6 +115,15 @@ jobs:
           Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
           irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
           Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.moon\bin"
+
+      - name: Assert pinned MoonBit toolchain version
+        shell: bash
+        run: |
+          moon version --all
+          if ! moon version --all | grep -q '0.1.20261119'; then
+            echo "::error::MoonBit toolchain mismatch: this repository is pinned to moon 0.1.20261119. Install that release, or bump the assertion in .github/workflows/ci.yml, pages.yml and consumer-verify.yml together with the version note in README.md."
+            exit 1
+          fi
 
       - name: Print toolchain versions
         shell: pwsh
@@ -110,6 +157,26 @@ jobs:
         shell: pwsh
         run: moon test --target native -d
 
+      - name: Verify NOTICE embeds the moonbitlang/core NOTICE verbatim
+        shell: bash
+        run: |
+          set -euo pipefail
+          core_notice="$HOME/.moon/lib/core/NOTICE"
+          if [ ! -f "$core_notice" ]; then
+            echo "::error::moonbitlang/core NOTICE not found at $core_notice - cannot verify Apache-2.0 §4(d) attribution."
+            exit 1
+          fi
+          # Body of the BEGIN/END block, minus decorative rules and blank lines.
+          awk '/^BEGIN verbatim copy of the moonbitlang\/core NOTICE file$/ { inside = 1; next }
+               /^END verbatim copy of the moonbitlang\/core NOTICE file$/ { inside = 0; next }
+               inside { print }' NOTICE | grep -vE '^[[:space:]]*$|^-{10,}$' > /tmp/notice_repo.txt
+          grep -vE '^[[:space:]]*$' "$core_notice" > /tmp/notice_core.txt
+          if ! diff -u /tmp/notice_core.txt /tmp/notice_repo.txt; then
+            echo "::error::NOTICE no longer embeds the installed moonbitlang/core NOTICE verbatim. Refresh the BEGIN/END block in NOTICE so the Apache-2.0 §4(d) attribution stays byte-exact."
+            exit 1
+          fi
+          echo "NOTICE matches $core_notice"
+
       - name: Run Python CRC-32C & RFC 9260 wire interop harness
         shell: pwsh
         run: |
@@ -119,3 +186,65 @@ jobs:
           }
           python harness/interop_wire.py
           exit $LASTEXITCODE
+
+      - name: Assert the interop harness left the working tree clean
+        shell: pwsh
+        run: |
+          $dirty = git status --porcelain
+          if ($dirty) {
+            Write-Host "::error::harness/interop_wire.py modified tracked files. The synthesizer must stay deterministic (default --seed) so wire_vectors_generated_test.mbt is reproducible."
+            git status --short
+            git diff
+            exit 1
+          }
+
+  udp-tunnel:
+    name: UDP Tunnel Example (Native, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install MoonBit toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install MoonBit toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.moon\bin"
+
+      - name: Assert pinned MoonBit toolchain version
+        shell: bash
+        run: |
+          moon version --all
+          if ! moon version --all | grep -q '0.1.20261119'; then
+            echo "::error::MoonBit toolchain mismatch: this repository is pinned to moon 0.1.20261119. Install that release, or bump the assertion in .github/workflows/ci.yml, pages.yml and consumer-verify.yml together with the version note in README.md."
+            exit 1
+          fi
+
+      # examples/udp_tunnel is an independent moon.mod (RFC 6951 SCTP-over-UDP,
+      # native only), so the root `moon test` above never covers it. The example
+      # consumes the published moonsctp package, exactly as an external user would.
+      - name: Check and test the native UDP tunnel example
+        shell: bash
+        working-directory: examples/udp_tunnel
+        run: |
+          moon update
+          moon check --target native -d
+          moon test --target native -d

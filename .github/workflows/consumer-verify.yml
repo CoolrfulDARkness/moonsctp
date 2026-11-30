@@ -30,6 +30,14 @@ jobs:
       - name: Print MoonBit toolchain version
         run: moon version --all
 
+      - name: Assert pinned MoonBit toolchain version
+        run: |
+          moon version --all
+          if ! moon version --all | grep -q '0.1.20261119'; then
+            echo "::error::MoonBit toolchain mismatch: this repository is pinned to moon 0.1.20261119. Install that release, or bump the assertion in .github/workflows/ci.yml, pages.yml and consumer-verify.yml together with the version note in README.md."
+            exit 1
+          fi
+
       - name: Fetch published dependency and run consumer checks (Wasm & JS)
         working-directory: examples/consumer
         run: |

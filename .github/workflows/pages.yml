@@ -34,6 +34,14 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
+      - name: Assert pinned MoonBit toolchain version
+        run: |
+          moon version --all
+          if ! moon version --all | grep -q '0.1.20261119'; then
+            echo "::error::MoonBit toolchain mismatch: this repository is pinned to moon 0.1.20261119. Install that release, or bump the assertion in .github/workflows/ci.yml, pages.yml and consumer-verify.yml together with the version note in README.md."
+            exit 1
+          fi
+
       - name: Build pure-MoonBit web_api JS ESM bundle
         run: moon build web_api --target js --release
 
