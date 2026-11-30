@@ -44,7 +44,7 @@ jobs:
         run: |
           mkdir -p _site
           cp examples/web-demo/index.html _site/index.html
-          cp _build/js/release/build/web_api/web_api.js _site/web_api.js
+          node scripts/stamp-notices.mjs _build/js/release/build/web_api/web_api.js _site/web_api.js
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
