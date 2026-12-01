@@ -97,7 +97,7 @@ flowchart TD
 
 为保证核心传输协议栈保持零外部依赖、三端行为 100% 确定且聚焦核心多流/PR-SCTP 能力，以下特性**明确不在本期实现范围内**：
 
-1. **多宿主（Multi-Homing）多 IP 路径管理与故障切换**：本期假定单逻辑传输通道（契合 WebRTC DataChannel over DTLS/UDP 单五元组模型），未实现多 IP 地址列表 TLV 与主备路径切换。
+1. **多宿主（Multi-Homing）多 IP 路径管理与故障切换**：本期假定单逻辑传输通道（契合 WebRTC DataChannel over DTLS/UDP 单五元组模型），未实现多 IP 地址列表 TLV 与主备路径切换。该能力不在本期申报终点内，已列入 `ROADMAP.md` `v1.0.0+` 后续阶段，作为向 RFC 9260 完整标准符合性演进的核心目标。
 2. **RFC 4895（SCTP-AUTH 块级加密认证）**：数据加密与端点认证按 WebRTC 架构由下层 DTLS/TLCP 提供，本期不含 RFC 4895 `AUTH`/`RANDOM`/`CHUNKS` 扩展。
 3. **RFC 6525（Stream Reconfiguration / 动态流重置）**：关联流数量在 `INIT`/`INIT_ACK` 握手阶段协商固定，不支持运行时动态增删或重置流 SSN。
 4. **操作系统 UDP / Raw SCTP Socket FFI 绑定**：`moonsctp` 刻意设计为纯 Sans-I/O 协议核心，不含 POSIX/WinSock 套接字或系统定时器 FFI，由宿主应用提供收发通道与单调时钟 `now_ms`。
