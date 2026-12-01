@@ -142,7 +142,7 @@ def run_cmd(
 
 
 # =============================================================================
-# Independent Bitwise Castagnoli CRC-32C (RFC 9260 Appendix B, poly 0x82F63B78)
+# Independent Bitwise Castagnoli CRC-32C (RFC 9260 §6.8 / Appendix A, poly 0x82F63B78)
 # =============================================================================
 
 

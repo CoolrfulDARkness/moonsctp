@@ -1,5 +1,5 @@
 ///|
-/// Computes the Castagnoli CRC-32C checksum (RFC 9260 Appendix B).
+/// Computes the Castagnoli CRC-32C checksum (RFC 9260 §6.8 / Appendix A).
 pub fn crc32c(data : Bytes) -> UInt32 {
   @crc32c.crc32c(data)
 }

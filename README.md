@@ -18,12 +18,12 @@
 ## 核心特性
 
 - **源码零外部依赖、零 FFI 绑定、零 `unsafe`、纯 Sans-I/O**：状态机仅消费/产出 `Bytes` 报文与显式 `now_ms : UInt64` 时钟，不耦合任何 OS Socket 或线程模型，无缝适配 `moonbitlang/async`、Wasm 浏览器、边缘网关与确定性仿真测试。（native 产物仅链接 MoonBit 工具链自带标准 runtime，见上方措辞说明。）
-- **高速 4 路切片查表 Castagnoli CRC-32C（`crc32c`）**：严格遵循 RFC 9260 Appendix B 小端校验和，Native 端吞吐高达 **875 MB/s**，Wasm 端 **652 MB/s**。
+- **高速 4 路切片查表 Castagnoli CRC-32C（`crc32c`）**：严格遵循 RFC 9260 §6.8 / Appendix A 小端校验和，Native 端吞吐高达 **875 MB/s**，Wasm 端 **652 MB/s**。
 - **无状态抗 SYN Flood 4-Way Cookie 握手（`cookie`）**：`process_stateless_init` 在收到合法 `COOKIE_ECHO` 前**零会话内存分配**，64 字节状态 Cookie 由纯 MoonBit HMAC-SHA256 保护、恒定时间验 MAC 并强制过期与防重放校验。
 - **全部 14 类 Chunk 精确线级编解码（`packet`）**：覆盖 `DATA`, `INIT`（含 `0xC000` Forward-TSN TLV）, `INIT_ACK`（含 `0x0007` Cookie TLV）, `SACK`, `HEARTBEAT`, `HEARTBEAT_ACK`, `ABORT`, `SHUTDOWN`, `SHUTDOWN_ACK`, `ERROR`, `COOKIE_ECHO`, `COOKIE_ACK`, `SHUTDOWN_COMPLETE` 与 `FORWARD_TSN`（`0xC0`），完整实现 RFC 9260 §3.2 未知 Chunk 高 2 位处理与 RFC 1982 32-bit TSN / 16-bit SSN 回绕算术。
 - **多流无队头阻塞 + RFC 3758 PR-SCTP（`association`）**：
   - 每条 `stream_id` 独立维护 `next_ssn` 与 `B`/`E` 分片重组队列，同时支持 `U=1` 无序交付，单流丢包绝不阻塞其他并发流；
-  - 完整 `SACK`（Cumulative TSN + Gap Ack Blocks + Duplicate TSNs）、3-dup 快速重传、Jacobson/Karels RTO 指数退避、Slow Start / Congestion Avoidance 拥塞控制；
+  - 三要素完备的 `SACK` 上报（Cumulative TSN + Gap Ack Blocks + Duplicate TSNs，含 64 项工程上限截断保护）、3-dup 快速重传、Jacobson/Karels RTO 指数退避、Slow Start / Congestion Avoidance 拥塞控制；
   - 支持 `Reliable`、`MaxRetransmits(n)`、`TimedMs(ms)` 三种可靠性策略，超限自动放弃分片并发送 `FORWARD_TSN` 即时解锁接收端。
 
 ---
@@ -46,7 +46,7 @@ node examples/web-demo/smoke.mjs
 moon run cmd/main
 ```
 演示依次执行：
-1. RFC 9260 Appendix B Castagnoli CRC-32C、RFC 4231 HMAC-SHA256 Cookie 与 RFC 1982 TSN 回绕自检；
+1. RFC 9260 §6.8 / Appendix A Castagnoli CRC-32C、RFC 4231 HMAC-SHA256 Cookie 与 RFC 1982 TSN 回绕自检；
 2. 无状态抗 SYN Flood 4-Way Cookie 握手与 `HEARTBEAT` 保活；
 3. **跨流无队头阻塞实景对比**：故意丢弃 Stream 0 首包，Stream 1 三条消息零阻塞立即交付，快速重传补齐后 Stream 0 完整交付；
 4. **15% 丢包 + 乱序 + 重复包混沌仿真**（20/20 多分片无损收敛）与 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**；
@@ -103,11 +103,11 @@ for pkt in client.poll_outbound() {
 - **线级报文篡改与畸形帧 DoS**：强制小端 Castagnoli CRC-32C 校验、4 字节边界与非零填充校验、RFC 9260 §3.2 未知关键 Chunk 阻断、截断包与非法 Chunk 长度拒绝。
 - **SYN Flood 与 Cookie 伪造/重放/劫持**：`process_stateless_init` 零会话分配签发 64B HMAC-SHA256 Cookie；`open_cookie` 采用无短路恒定时间 MAC 比对与严格过期校验；已建连状态（非 `Closed`）收到新 `COOKIE_ECHO` 立即抛出 `SecurityViolation` 防会话劫持；带 FIFO 容量上限（256）的已消费 Cookie 摘要表防重放与防内存泄漏。
 - **跨会话注入与状态机破坏**：全报文强制校验源/目的端口与 Verification Tag；错 VTag 伪造 `ABORT` 按 RFC 9260 §8.5.1 静默忽略；拒绝指向未来的恶意 SACK（`cum_tsn_ack >= next_tsn`）与过时/倒退 `FORWARD_TSN`。
-- **接收端 OOM 与窗口溢出攻击**：五层硬上限约束（`max_message_size`、`max_recv_buf`、`MAX_TSN_LOOKAHEAD = 4096`、`MAX_OOO_TSNS = 1024`、`MAX_PENDING_ORDERED_PER_STREAM = 128`、`MAX_SACK_GAPS/DUPS = 64`），并对 `a_rwnd >= 0x80000000U` 实施饱和钳位避免有符号整型溢出锁死拥塞窗口。
+- **接收端 OOM 与窗口溢出攻击**：四层防 OOM DoS 硬上限约束（`max_message_size`、`max_recv_buf`、`MAX_TSN_LOOKAHEAD = 4096`、`MAX_OOO_TSNS = 1024`、`MAX_PENDING_ORDERED_PER_STREAM = 128`、`MAX_SACK_GAPS/DUPS = 64`），并对 `a_rwnd >= 0x80000000U` 实施饱和钳位避免有符号整型溢出锁死拥塞窗口。
 
 ### 明确非目标（Non-Goals）
 - **传输加密与身份认证（DTLS / RFC 4895 SCTP-AUTH）**：遵循 WebRTC DataChannel 分层模型，机密性与端点身份认证应由外层 DTLS/TLS 通道承载，本库不实现对称加密或证书体系；`cookie_secret` 应由宿主应用使用密码学安全随机源生成并定期轮换。
-- **多宿主（Multi-Homing）与路径切换**：核心状态机假定单逻辑传输通道（单五元组），未实现多 IP TLV 协商与主备路径切换。
+- **多宿主（Multi-Homing）与路径切换**：核心状态机假定单逻辑传输通道（单五元组），未实现多 IP TLV 协商与主备路径切换（本期范围外，已列入 `docs/ROADMAP.md` `v1.0.0+` 后续阶段，详见 `docs/ARCHITECTURE.md` §2.2）。
 - **动态流重置（RFC 6525）与系统 Socket FFI**：流数在握手阶段协商固定；核心库坚持纯 Sans-I/O、零 OS 套接字/线程 FFI，网络 I/O 与时钟由宿主驱动。
 
 ---
@@ -139,7 +139,7 @@ for pkt in client.poll_outbound() {
 
 ```text
 moonsctp/
-├── crc32c/              # 4 路切片查表 Castagnoli CRC-32C (RFC 9260 Appendix B)
+├── crc32c/              # 4 路切片查表 Castagnoli CRC-32C (RFC 9260 §6.8 / Appendix A)
 ├── cookie/              # 纯 MoonBit HMAC-SHA256 无状态抗 SYN Flood 状态 Cookie
 ├── packet/              # 12B 公共头 + 全部 14 类 RFC 9260/3758 Chunk + RFC 1982 序列算术
 ├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 5 大混沌网络仿真 + 30 项安全对抗测试
@@ -189,7 +189,7 @@ moonsctp/
 - **参与环节**：协议编解码与状态机的骨架初稿、测试与对抗用例的扩写、`harness/interop_wire.py` 独立 Python 解包器初稿、文档与 README 措辞整理、CI 工作流配置初稿。
 - **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
 - **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
-  1. **RFC 官方向量对拍**：RFC 9260 Appendix B Castagnoli CRC-32C 官方向量（`0xE3069283`、`0x46DD794E`、`123456789` 等）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
+  1. **RFC 官方向量对拍**：RFC 9260 §6.8 / Appendix A Castagnoli CRC-32C 官方向量（`0xE3069283`、`0x46DD794E`、`123456789` 等）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
   2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **55/55** 通过，0 警告。
   3. **跨语言独立对拍**：零依赖 `python harness/interop_wire.py` 用 Python 标准库独立实现无表按位 CRC-32C 与 RFC 9260 解包器，双向 **10/10 PASSED**，并对规范重编码做逐字节校验。
   4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。

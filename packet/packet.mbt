@@ -1,7 +1,7 @@
 ///|
 /// IETF RFC 9260 §3.1–3.2 SCTP Packet Wire Encoder & Decoder with
 /// 12-Byte Common Header, 4-Byte Chunk Alignment Padding, and Little-Endian
-/// Castagnoli CRC-32C Checksum Verification (RFC 9260 §6.8 / Appendix B).
+/// Castagnoli CRC-32C Checksum Verification (RFC 9260 §6.8 / Appendix A).
 
 ///|
 pub const COMMON_HEADER_LEN : Int32 = 12
@@ -62,7 +62,7 @@ pub fn encode_packet(pkt : Packet) -> Bytes raise PacketError {
   }
   let pre_bytes = Bytes::from_array(buf)
   let checksum = @crc32c.sctp_packet_checksum(pre_bytes[:])
-  // RFC 9260 §6.8 / Appendix B: write CRC-32C in little-endian byte order at bytes 8..12
+  // RFC 9260 §6.8 / Appendix A: write CRC-32C in little-endian byte order at bytes 8..12
   write_le32_arr(buf, 8, checksum)
   Bytes::from_array(buf)
 }

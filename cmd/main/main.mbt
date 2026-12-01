@@ -106,7 +106,7 @@ fn run_demo() -> Unit raise {
 
   // [1/5] Cryptographic & RFC 9260/4231/1982 Self-Check
   println(
-    "\n[1/5] RFC 9260 Appendix B CRC-32C + RFC 4231 HMAC Cookie + RFC 1982 TSN Wrap",
+    "\n[1/5] RFC 9260 §6.8/App.A CRC-32C + RFC 4231 HMAC Cookie + RFC 1982 TSN Wrap",
   )
   let crc_check = @crc32c.crc32c(b"123456789")
   let crc_zeros = @sctp.crc32c(Bytes::make(32, b'\x00'))

@@ -238,7 +238,7 @@ test "CRC-32C little-endian wire byte order verification and tamper rejection" {
     ],
   }
   let wire = @packet.encode_packet(pkt)
-  // Verify exact RFC 9260 §6.8 / Appendix B little-endian byte order at bytes 8..12
+  // Verify exact RFC 9260 §6.8 / Appendix A little-endian byte order at bytes 8..12
   let expected_crc = @crc32c.sctp_packet_checksum(wire[:])
   assert_eq(wire[8], (expected_crc & 0xFFU).to_byte())
   assert_eq(wire[9], ((expected_crc >> 8) & 0xFFU).to_byte())

@@ -4,7 +4,7 @@ test "RFC 9260 / iSCSI official CRC-32C Castagnoli test vectors" {
   assert_eq(@crc32c.crc32c(b"123456789"), 0xE3069283U)
   // Empty input -> 0x00000000
   assert_eq(@crc32c.crc32c(b""), 0x00000000U)
-  // RFC 3720 / RFC 9260 Appendix B vectors:
+  // Official check values (RFC 3720 Appendix B / RFC 9260 §6.8 / Appendix A):
   // 32 bytes of zeros -> 0x8A9136AA
   let zeros = Bytes::from_array(FixedArray::make(32, b'\x00'))
   assert_eq(@crc32c.crc32c(zeros), 0x8A9136AAU)

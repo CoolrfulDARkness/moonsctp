@@ -38,7 +38,7 @@
 
 ## `v1.0.0+`：远期可选扩展（按社区需求评估）
 
-- [ ] **RFC 9260 多宿主（Multi-Homing）与按路径路径管理（Path Management）**：作为向 RFC 9260 完整标准符合性演进的后续阶段核心目标，评估 INIT/INIT_ACK 多 IP 地址 TLV 协商（§3.3.1 IPv4/IPv6 Address TLV 与 Supported Address Types）、按目的地址 HEARTBEAT 探测与主备路径选择/故障切换（§8.1/§8.3），在保持 Sans-I/O 纯度与零外部依赖的前提下扩展 `Association` 的多路径抽象；
+- [ ] **RFC 9260 多宿主（Multi-Homing）与按路径路径管理（Path Management）**：作为向 RFC 9260 完整标准符合性演进的后续阶段核心目标，评估 INIT/INIT_ACK 多 IP 地址 TLV 协商（§3.3.2.1.1/§3.3.2.1.2 IPv4/IPv6 Address TLV 与 §3.3.2.1.5 Supported Address Types）、按目的地址 HEARTBEAT 探测与主备路径选择/故障切换（§6.4.1/§8.2/§8.3），在保持 Sans-I/O 纯度与零外部依赖的前提下扩展 `Association` 的多路径抽象；
 - [ ] **RFC 6525（Stream Reconfiguration）**：评估在独立扩展层支持运行时动态流重置（`RE-CONFIG` Chunk）与流扩容；
 - [ ] **RFC 8260（Stream Schedulers & User Message Interleaving / I-DATA）**：评估支持大消息交错分片与加权公平流调度，消除同关联内大消息对小消息的发送端排队延迟；
 - [ ] **RFC 4895（SCTP-AUTH）与路径 MTU 探测（RFC 8899 DPLPMTUD）**：在保持 Sans-I/O 纯度与零外部依赖前提下按需评估。

@@ -1,5 +1,5 @@
 ///|
-/// RFC 9260 Appendix B Castagnoli CRC-32C (`0x1EDC6F41`, reflected `0x82F63B78`).
+/// RFC 9260 §6.8 / Appendix A Castagnoli CRC-32C (`0x1EDC6F41`, reflected `0x82F63B78`).
 /// Uses 4-slice lookup tables (1024 entries) for high-throughput Wasm/JS/Native execution.
 
 ///|
