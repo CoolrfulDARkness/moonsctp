@@ -7,7 +7,7 @@
 > MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（4 路切片查表）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
 
 - **在线零安装交互实验室（GitHub Pages）**：<https://coolrfuldarkness.github.io/moonsctp/>
-  - 实时在浏览器本地运行编译自纯 MoonBit 的 `web_api` 状态机：调节丢包率与乱序开关对比 **4-Stream SCTP vs 单流 HOL 阻塞**、实测 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**、一键演练 **6 类红队安全攻防与线级报文 Hex 检视**。
+  - 实时在浏览器本地运行编译自纯 MoonBit 的 `web_api` 状态机：调节丢包率与乱序开关对比 **4-Stream SCTP vs 单流 HOL 阻塞**、实测 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**、一键演练 **5 类红队安全攻防 + 基线对照（6 模式全量）与线级报文 Hex 检视**。
 - **安装使用（mooncakes.io）**：
   ```bash
   moon add CoolrfulDARkness/moonsctp
@@ -103,7 +103,7 @@ for pkt in client.poll_outbound() {
 - **线级报文篡改与畸形帧 DoS**：强制小端 Castagnoli CRC-32C 校验、4 字节边界与非零填充校验、RFC 9260 §3.2 未知关键 Chunk 阻断、截断包与非法 Chunk 长度拒绝。
 - **SYN Flood 与 Cookie 伪造/重放/劫持**：`process_stateless_init` 零会话分配签发 64B HMAC-SHA256 Cookie；`open_cookie` 采用无短路恒定时间 MAC 比对与严格过期校验；已建连状态（非 `Closed`）收到新 `COOKIE_ECHO` 立即抛出 `SecurityViolation` 防会话劫持；带 FIFO 容量上限（256）的已消费 Cookie 摘要表防重放与防内存泄漏。
 - **跨会话注入与状态机破坏**：全报文强制校验源/目的端口与 Verification Tag；错 VTag 伪造 `ABORT` 按 RFC 9260 §8.5.1 静默忽略；拒绝指向未来的恶意 SACK（`cum_tsn_ack >= next_tsn`）与过时/倒退 `FORWARD_TSN`。
-- **接收端 OOM 与窗口溢出攻击**：四层防 OOM DoS 硬上限约束（`max_message_size`、`max_recv_buf`、`MAX_TSN_LOOKAHEAD = 4096`、`MAX_OOO_TSNS = 1024`、`MAX_PENDING_ORDERED_PER_STREAM = 128`、`MAX_SACK_GAPS/DUPS = 64`），并对 `a_rwnd >= 0x80000000U` 实施饱和钳位避免有符号整型溢出锁死拥塞窗口。
+- **接收端 OOM 与窗口溢出攻击**：四层防 OOM DoS 硬上限约束（① 单条重组消息 `max_message_size`；② 全局接收缓冲 `max_recv_buf` 与每流 `MAX_PENDING_ORDERED_PER_STREAM = 128`；③ TSN 前跳 `MAX_TSN_LOOKAHEAD = 4096` 与乱序条目 `MAX_OOO_TSNS = 1024`；④ SACK 上报截断 `MAX_SACK_GAPS/DUPS = 64`），并对 `a_rwnd >= 0x80000000U` 实施饱和钳位避免有符号整型溢出锁死拥塞窗口。
 
 ### 明确非目标（Non-Goals）
 - **传输加密与身份认证（DTLS / RFC 4895 SCTP-AUTH）**：遵循 WebRTC DataChannel 分层模型，机密性与端点身份认证应由外层 DTLS/TLS 通道承载，本库不实现对称加密或证书体系；`cookie_secret` 应由宿主应用使用密码学安全随机源生成并定期轮换。
@@ -189,7 +189,7 @@ moonsctp/
 - **参与环节**：协议编解码与状态机的骨架初稿、测试与对抗用例的扩写、`harness/interop_wire.py` 独立 Python 解包器初稿、文档与 README 措辞整理、CI 工作流配置初稿。
 - **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
 - **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
-  1. **RFC 官方向量对拍**：RFC 9260 §6.8 / Appendix A Castagnoli CRC-32C 官方向量（`0xE3069283`、`0x46DD794E`、`123456789` 等）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
+  1. **RFC 官方向量对拍**：RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`0xE3069283`、`0x46DD794E` 等；CRC-32C 算法见 RFC 9260 §6.8 / Appendix A）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
   2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **55/55** 通过，0 警告。
   3. **跨语言独立对拍**：零依赖 `python harness/interop_wire.py` 用 Python 标准库独立实现无表按位 CRC-32C 与 RFC 9260 解包器，双向 **10/10 PASSED**，并对规范重编码做逐字节校验。
   4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。

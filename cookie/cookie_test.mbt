@@ -1,3 +1,15 @@
+// The official HMAC-SHA256 test vector embedded in this file (key "Jefe",
+// data "what do ya want for nothing?") is RFC 4231 §4.3 Test Case 2
+// (December 2005):
+// Copyright (C) The Internet Society (2005). All rights reserved.
+//
+// RFC 4231 is a Pre-Existing IETF Document; its redistribution terms are
+// governed by the IETF copyright policy in effect at publication
+// (BCP 78 / RFC 3978), preserved by Section 2.c of the IETF Trust Legal
+// Provisions. No IETF Trust / Revised BSD License claim is made for this
+// vector. It is used solely for conformance verification of the stateless
+// cookie MAC in this repository's pure MoonBit implementation.
+
 ///|
 fn to_hex(data : Bytes) -> String {
   let digits = "0123456789abcdef"

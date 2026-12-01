@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    L1["Layer 1\nRFC 官方向量\nRFC 9260 App. B CRC-32C\nRFC 4231 / RFC 1982"]
+    L1["Layer 1\nRFC 官方向量\nRFC 3720 App. B CRC-32C 校验值\nRFC 4231 / RFC 1982"]
     L2["Layer 2\nPython 独立线级对拍\nharness/interop_wire.py\n10/10 双向字节级互通"]
     L3["Layer 3\n5 大混沌网络仿真\n+ 30 项安全对抗测试\n15% 丢包乱序 / PR-SCTP"]
     L4["Layer 4\n三端 55 项零警告回归\nWasm / JS / Native MSVC\nmoon fmt & .mbti 门禁"]
@@ -23,7 +23,7 @@ flowchart LR
 
 | 验证层级 | 测试文件 / 工具路径 | 用例数 | 覆盖明细 |
 | :--- | :--- | :---: | :--- |
-| **Layer 1：IETF 官方向量与编解码单测** | `crc32c/crc32c_test.mbt`、`cookie/cookie_test.mbt`、`packet/packet_test.mbt` | **8** (`2 + 1 + 5`) | RFC 9260 §6.8 / Appendix A Castagnoli CRC-32C 官方向量（`"123456789"` → `0xE3069283` 等）；RFC 4231 HMAC-SHA256 官方向量与 64B State Cookie 封/解/过期/防篡改；RFC 1982 32-bit TSN & 16-bit SSN 回绕边界；全部 14 类 Chunk 编解码往返、非 4 倍数多 Chunk 捆绑与畸形长度/保留标志位拒绝 |
+| **Layer 1：IETF 官方向量与编解码单测** | `crc32c/crc32c_test.mbt`、`cookie/cookie_test.mbt`、`packet/packet_test.mbt` | **8** (`2 + 1 + 5`) | RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`"123456789"` → `0xE3069283` 等；CRC-32C 算法定义见 RFC 9260 §6.8 / Appendix A）；RFC 4231 HMAC-SHA256 官方向量与 64B State Cookie 封/解/过期/防篡改；RFC 1982 32-bit TSN & 16-bit SSN 回绕边界；全部 14 类 Chunk 编解码往返、非 4 倍数多 Chunk 捆绑与畸形长度/保留标志位拒绝 |
 | **Layer 2：零依赖 Python 独立线级双向对拍** | `harness/interop_wire.py`、`harness/interop_cli/`、`harness/wire_vectors_generated_test.mbt` | **3**（+10/10 脚本互验） | **10/10 PASS（纯 Python 3 标准库，无第三方依赖）**：① Phase 1（MoonSCTP Wasm → 独立 Python 解包器，8/8 PASS）：独立无表按位 Castagnoli `0x82F63B78` CRC-32C、HMAC-SHA256 Cookie、以及 6 类真实线级报文逐字段+4B 零填充+小端校验和核验；② Phase 2（Python 独立合成随机 RFC 9260 报文 → MoonSCTP Wasm & JS，2/2 PASS）：3 组生成向量解包与 `encode_packet` 逐字节规范等价 |
 | **Layer 3：确定性混沌网络仿真与 30 项安全对抗测试** | `association/chaos_test.mbt`、`association/adversarial_test.mbt` | **35** (`5 + 30`) | **5 大混沌仿真场景**：完整 4-Way 握手+双向收发+心跳+3-Way 关闭、跨流无队头阻塞（丢弃 Stream 0 首包，Stream 1 零阻塞立即交付）、**15% 丢包 + 随机乱序 + 重复包**下 4 流 30 条含 >3KB 多分片 100% 无损收敛、RFC 3758 `MaxRetransmits(1)` + `TimedMs(150)` `FORWARD_TSN` 跳帧解锁、RFC 1982 `0xFFFFFFFC -> 0x00000000` 丢包回绕收敛；**30 项独立安全对抗测试**：CRC-32C 篡改、伪造/零 VTag、Cookie 篡改/过期/错密钥/重放、100 伪造 INIT 抗 SYN Flood、未握手注入、错 VTag 伪造 ABORT 静默免疫、已建连服务端新 `COOKIE_ECHO` 防劫持、错误端口拦截、未来 `SACK(cum_tsn_ack >= next_tsn)` 防静默丢包、过期 `FORWARD_TSN` 防误推 SSN、超远乱序 TSN 洪泛防 OOM 及 `a_rwnd = 0x80000000U` 防窗口死锁 |
 | **Layer 4：根门面与基准健壮性回归 + CI 门禁** | `moonsctp_test.mbt`、`moonsctp_wbtest.mbt`、`web_api/web_api_test.mbt`、`bench/bench_wbtest.mbt`、`.github/workflows/ci.yml` | **9** (`4 + 1 + 3 + 1`) | 根门面 API 与选项构造器黑盒/白盒回归（5 项）+ 基准套件正确性自检（1 项）；Linux & Windows MSVC 双平台 CI 强制 `moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d`、`moon test --target wasm/js/native -d`（全仓 **55/55** 零警告通过）及 `interop_wire.py` 跨语言对拍 |
