@@ -254,6 +254,71 @@ fn Association::is_cookie_consumed(self : Association, digest : Bytes) -> Bool {
 }
 
 ///|
+/// RFC 9260 Section 5.2.4 "Handle a COOKIE ECHO Chunk When a TCB Exists":
+/// a server already hosting an association (any state other than `Closed`)
+/// must first authenticate the State Cookie (Section 5.1.5 steps 1-2,
+/// constant-time HMAC) and then compare its Verification Tags with the
+/// current association (Table 12):
+///
+/// - Local Tag M / Peer's Tag M (case E / Table 12 Action D): this is the
+///   legitimate T1-cookie retransmission of this association's own
+///   `COOKIE_ECHO` (e.g. after our `COOKIE_ACK` was lost). Re-send
+///   `COOKIE_ACK` and keep the current state untouched — no TSN, queue,
+///   timer or congestion-state reset, and no duplicate `Connected` event.
+///   The consumed-cookie replay table intentionally does not apply to a
+///   same-association retransmission, and per Section 5.2.4 step 3 the State
+///   Cookie counts as valid "even if the lifespan is exceeded".
+/// - Any other tag combination (cookie minted for a different association, or
+///   a new Verification Tag = restart attempt): rejected with
+///   `SecurityViolation` (anti-hijack; Association Restart is out of scope,
+///   see `docs/ARCHITECTURE.md` Section 2.2).
+fn Association::handle_cookie_echo_retransmit(
+  self : Association,
+  cookie_bytes : Bytes,
+  now_ms : UInt64,
+) -> Unit raise AssocError {
+  let payload = @cookie.open_cookie(
+    self.cfg.cookie_secret,
+    cookie_bytes,
+    now_ms,
+    self.cfg.cookie_lifetime_ms,
+  ) catch {
+    @cookie.Expired(_) =>
+      // Section 5.2.4 step 3, case E: "If both Verification Tags in the State
+      // Cookie match the Verification Tags of the current association,
+      // consider the State Cookie valid, even if the lifespan is exceeded."
+      // Re-open with an unlimited lifetime so the tag comparison below
+      // decides; cookies whose tags do not match stay rejected there
+      // (anti-hijack semantics unchanged).
+      @cookie.open_cookie(
+        self.cfg.cookie_secret,
+        cookie_bytes,
+        now_ms,
+        0xFFFFFFFFFFFFFFFFUL,
+      ) catch {
+        err => raise SecurityViolation(cookie_error_message(err))
+      }
+    err => raise SecurityViolation(cookie_error_message(err))
+  }
+  if payload.peer_vtag == 0U ||
+    payload.out_streams == 0U ||
+    payload.in_streams == 0U {
+    raise SecurityViolation("malformed cookie payload")
+  }
+  if payload.local_vtag != self.cfg.local_vtag {
+    raise SecurityViolation("cookie local_vtag mismatch")
+  }
+  if payload.peer_vtag != self.peer_vtag {
+    raise SecurityViolation(
+      "COOKIE_ECHO rejected: State Cookie does not match the existing association",
+    )
+  }
+  // Table 12 Action D: re-send COOKIE ACK. State, TSNs, queues, timers and
+  // congestion state are intentionally left untouched.
+  self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+}
+
+///|
 fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
   match self.send_q {
     Some(sq) => {
@@ -457,74 +522,98 @@ pub fn Association::handle_packet(
           raise SecurityViolation("client does not accept COOKIE_ECHO")
         }
         if self.assoc_state != Closed {
-          raise SecurityViolation("COOKIE_ECHO rejected outside Closed state")
-        }
-        let payload = @cookie.open_cookie(
-          self.cfg.cookie_secret,
-          cookie_bytes,
-          now_ms,
-          self.cfg.cookie_lifetime_ms,
-        ) catch {
-          err => raise SecurityViolation(cookie_error_message(err))
-        }
-        if payload.local_vtag != self.cfg.local_vtag {
-          raise SecurityViolation("cookie local_vtag mismatch")
-        }
-        if payload.peer_vtag == 0U ||
-          payload.out_streams == 0U ||
-          payload.in_streams == 0U {
-          raise SecurityViolation("malformed cookie payload")
-        }
-        let digest = @cookie.sha256(cookie_bytes)
-        if self.is_cookie_consumed(digest) {
-          raise SecurityViolation("replayed state cookie rejected")
-        }
-        if self.consumed_cookies.length() >= MAX_CONSUMED_COOKIES {
-          let _ = self.consumed_cookies.remove(0)
-        }
-        self.consumed_cookies.push(digest)
+          // RFC 9260 Section 5.2.4 "Handle a COOKIE ECHO Chunk When a TCB
+          // Exists": a COOKIE_ECHO arriving while a TCB exists is
+          // authenticated and compared against the current association's
+          // Verification Tags (Table 12) — a legitimate same-association
+          // retransmission is re-answered (case E / Action D), everything
+          // else is rejected as a hijack/restart attempt.
+          self.handle_cookie_echo_retransmit(cookie_bytes, now_ms)
+        } else {
+          let payload = @cookie.open_cookie(
+            self.cfg.cookie_secret,
+            cookie_bytes,
+            now_ms,
+            self.cfg.cookie_lifetime_ms,
+          ) catch {
+            err => raise SecurityViolation(cookie_error_message(err))
+          }
+          if payload.local_vtag != self.cfg.local_vtag {
+            raise SecurityViolation("cookie local_vtag mismatch")
+          }
+          if payload.peer_vtag == 0U ||
+            payload.out_streams == 0U ||
+            payload.in_streams == 0U {
+            raise SecurityViolation("malformed cookie payload")
+          }
+          let digest = @cookie.sha256(cookie_bytes)
+          if self.is_cookie_consumed(digest) {
+            raise SecurityViolation("replayed state cookie rejected")
+          }
+          if self.consumed_cookies.length() >= MAX_CONSUMED_COOKIES {
+            let _ = self.consumed_cookies.remove(0)
+          }
+          self.consumed_cookies.push(digest)
 
-        self.peer_vtag = payload.peer_vtag
-        self.negotiated_out_streams = min_u32(
-          self.cfg.num_outbound_streams,
-          payload.out_streams,
-        )
-        self.negotiated_in_streams = min_u32(
-          self.cfg.num_inbound_streams,
-          payload.in_streams,
-        )
-        self.peer_forward_tsn = true
-        self.send_q = Some(
-          SendQueue::new(
-            payload.local_tsn,
-            self.negotiated_out_streams,
-            self.cfg.max_payload_size,
-            self.cfg.max_message_size,
-            payload.peer_arwnd,
-            self.cfg.rto_initial_ms,
-            self.cfg.rto_max_ms,
-          ),
-        )
-        self.recv_t = Some(
-          RecvTracker::new(
-            payload.peer_tsn,
-            self.negotiated_in_streams,
-            self.cfg.max_message_size,
-            self.cfg.a_rwnd,
-          ),
-        )
-        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
-        self.assoc_state = Established
-        events.push(Event::Connected)
+          self.peer_vtag = payload.peer_vtag
+          self.negotiated_out_streams = min_u32(
+            self.cfg.num_outbound_streams,
+            payload.out_streams,
+          )
+          self.negotiated_in_streams = min_u32(
+            self.cfg.num_inbound_streams,
+            payload.in_streams,
+          )
+          self.peer_forward_tsn = true
+          self.send_q = Some(
+            SendQueue::new(
+              payload.local_tsn,
+              self.negotiated_out_streams,
+              self.cfg.max_payload_size,
+              self.cfg.max_message_size,
+              payload.peer_arwnd,
+              self.cfg.rto_initial_ms,
+              self.cfg.rto_max_ms,
+            ),
+          )
+          self.recv_t = Some(
+            RecvTracker::new(
+              payload.peer_tsn,
+              self.negotiated_in_streams,
+              self.cfg.max_message_size,
+              self.cfg.a_rwnd,
+            ),
+          )
+          self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+          self.assoc_state = Established
+          events.push(Event::Connected)
+        }
       }
       @packet.Chunk::CookieAck => {
-        if self.is_server || self.assoc_state != CookieEchoed {
-          raise SecurityViolation("unexpected COOKIE_ACK in current state")
+        // RFC 9260 Section 5.2.5: a COOKIE ACK received after the
+        // COOKIE-ECHOED stage is silently discarded. This is reachable now
+        // that Section 5.2.4 re-answers every retransmitted COOKIE_ECHO: a
+        // client that retransmitted more than once legitimately receives
+        // duplicate COOKIE ACKs while Established or shutting down. Premature
+        // COOKIE_ACK injection in Closed/CookieWait stays a SecurityViolation.
+        let discard_late = match self.assoc_state {
+          Established
+          | ShutdownPending
+          | ShutdownSent
+          | ShutdownReceived
+          | ShutdownAckSent => true
+          _ => false
         }
-        self.assoc_state = Established
-        self.saved_cookie = None
-        self.t1_deadline_ms = None
-        events.push(Event::Connected)
+        if self.is_server || self.assoc_state != CookieEchoed {
+          if !discard_late {
+            raise SecurityViolation("unexpected COOKIE_ACK in current state")
+          }
+        } else {
+          self.assoc_state = Established
+          self.saved_cookie = None
+          self.t1_deadline_ms = None
+          events.push(Event::Connected)
+        }
       }
       @packet.Chunk::Data(dc) => {
         let can_recv_data = match self.assoc_state {

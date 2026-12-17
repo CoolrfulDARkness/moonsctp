@@ -284,7 +284,7 @@ test "adv 08: cookie signed with wrong server secret rejected" {
 }
 
 ///|
-test "adv 09: replayed valid State Cookie rejected" {
+test "adv 09: replayed State Cookie re-answered while established (RFC 9260 5.2.4), rejected after teardown" {
   let (c_cfg, s_cfg) = adv_configs()
   let client = @association.Association::new_client(c_cfg)
   let init_pkts = client.connect(0UL)
@@ -299,11 +299,37 @@ test "adv 09: replayed valid State Cookie rejected" {
   let server = @association.Association::new_server(s_cfg)
   let ev1 = server.handle_packet(ce[0][:], 30UL)
   assert_eq(ev1, [@association.Event::Connected])
+  let first_ack = server.poll_outbound()
+  assert_eq(first_ack.length(), 1)
 
-  // Replay the exact same COOKIE_ECHO
+  // NOTE (RFC 9260 Section 5.2.4, case E / Table 12 Action D): replaying the
+  // byte-identical COOKIE_ECHO while the server still hosts this association
+  // IS the legitimate T1-cookie retransmission (e.g. after our COOKIE_ACK was
+  // lost). Since v0.3.3 the server re-answers COOKIE_ACK and keeps the
+  // association intact instead of raising SecurityViolation. Anti-replay now
+  // guards association *creation*: replaying the same cookie after teardown
+  // must not recreate it (asserted below via the consumed-cookie digest
+  // table), which is the equivalent anti-hijack assertion for this test.
+  let retx_evs = server.handle_packet(ce[0][:], 40UL)
+  assert_eq(retx_evs.length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
+  let ack_again = server.poll_outbound()
+  assert_eq(ack_again.length(), 1)
+  let ack_pkt = @packet.decode_packet(ack_again[0][:]) catch {
+    _ => abort("decode COOKIE_ACK failed")
+  }
+  match ack_pkt.chunks[0] {
+    @packet.Chunk::CookieAck => ()
+    _ => abort("expected COOKIE_ACK chunk")
+  }
+
+  // Anti-replay equivalent: after the association is torn down, replaying
+  // the same State Cookie must NOT recreate the association.
+  server.abort(b"teardown-for-replay-test")
+  assert_eq(server.state(), @association.AssocState::Closed)
   let mut caught = false
   try {
-    let _ = server.handle_packet(ce[0][:], 40UL)
+    let _ = server.handle_packet(ce[0][:], 50UL)
   } catch {
     @association.SecurityViolation(_) => caught = true
     _ => ()
@@ -1065,4 +1091,104 @@ test "adv 30: far-ahead OOO TSN flood bounded and high-bit a_rwnd (0x80000000) n
   client.send(b"third", @association.SendOptions::reliable(0U), 231UL)
   // Both chunks must be emitted immediately (not stalled to 1 packet by negative i32 overflow!)
   assert_eq(client.poll_outbound().length(), 2)
+}
+
+///|
+test "adv 31: forged-MAC COOKIE_ECHO in Established rejected with session intact" {
+  let (client, server, c_cfg, s_cfg) = adv_establish()
+  // Mint a cookie whose Verification Tags MATCH the current association,
+  // then flip one HMAC bit: forged MACs must fail authentication even for a
+  // same-association COOKIE_ECHO (RFC 9260 Section 5.2.4 steps 1-2 come
+  // before any tag comparison).
+  let attacker_init = encode_raw({
+    src_port: c_cfg.local_port,
+    dst_port: s_cfg.local_port,
+    verification_tag: 0U,
+    chunks: [
+      @packet.Chunk::Init({
+        initiate_tag: c_cfg.local_vtag,
+        a_rwnd: 65536U,
+        num_outbound_streams: 4U,
+        num_inbound_streams: 4U,
+        initial_tsn: 7777U,
+        forward_tsn_supported: true,
+      }),
+    ],
+  })
+  let init_ack_raw = @association.Association::process_stateless_init(
+    s_cfg,
+    attacker_init[:],
+    500UL,
+  )
+  let ack_pkt = @packet.decode_packet(init_ack_raw[:]) catch {
+    _ => abort("decode init_ack failed")
+  }
+  let fresh_cookie = match ack_pkt.chunks[0] {
+    @packet.Chunk::InitAck(ia) => ia.state_cookie
+    _ => abort("expected INIT_ACK")
+  }
+  let forged = flip_byte_at(fresh_cookie, fresh_cookie.length() - 1)
+  let forged_pkt = encode_raw({
+    src_port: c_cfg.local_port,
+    dst_port: s_cfg.local_port,
+    verification_tag: s_cfg.local_vtag,
+    chunks: [@packet.Chunk::CookieEcho(forged)],
+  })
+  let mut caught = false
+  try {
+    let _ = server.handle_packet(forged_pkt[:], 510UL)
+  } catch {
+    @association.SecurityViolation(_) => caught = true
+    _ => ()
+  }
+  assert_true(caught)
+  assert_eq(server.state(), @association.AssocState::Established)
+  // Legitimate session remains fully intact
+  client.send(b"still-alive", @association.SendOptions::reliable(0U), 520UL)
+  let pkts = client.poll_outbound()
+  let evs = server.handle_packet(pkts[0][:], 530UL)
+  assert_eq(evs.length(), 1)
+}
+
+///|
+test "adv 32: expired COOKIE_ECHO of a foreign association in Established rejected" {
+  let (client, server, c_cfg, s_cfg) = adv_establish()
+  // Valid HMAC under the real secret, but the Verification Tags belong to no
+  // current association and the cookie is far past its lifespan: case E of
+  // RFC 9260 Section 5.2.4 only rescues cookies whose tags match the current
+  // association, so this stays a SecurityViolation (anti-replay / anti-hijack
+  // semantics preserved).
+  let foreign_expired = @cookie.seal_cookie(s_cfg.cookie_secret, {
+    local_vtag: s_cfg.local_vtag,
+    peer_vtag: 0xFEEDF00DU,
+    local_tsn: 42U,
+    peer_tsn: 43U,
+    out_streams: 4U,
+    in_streams: 4U,
+    peer_arwnd: 65536U,
+    created_ms: 1UL,
+  })
+  let foreign_pkt = encode_raw({
+    src_port: c_cfg.local_port,
+    dst_port: s_cfg.local_port,
+    verification_tag: s_cfg.local_vtag,
+    chunks: [@packet.Chunk::CookieEcho(foreign_expired)],
+  })
+  let mut caught = false
+  try {
+    let _ = server.handle_packet(
+      foreign_pkt[:],
+      100UL + s_cfg.cookie_lifetime_ms + 1UL,
+    )
+  } catch {
+    @association.SecurityViolation(_) => caught = true
+    _ => ()
+  }
+  assert_true(caught)
+  assert_eq(server.state(), @association.AssocState::Established)
+  // Legitimate session remains fully intact
+  client.send(b"still-alive-2", @association.SendOptions::reliable(0U), 200UL)
+  let pkts = client.poll_outbound()
+  let evs = server.handle_packet(pkts[0][:], 210UL)
+  assert_eq(evs.length(), 1)
 }

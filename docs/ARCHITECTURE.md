@@ -87,6 +87,7 @@ flowchart TD
 | **RFC 9260 §3.1 / §6.8 / Appendix A / §6.10** | 12B 公共头、Castagnoli CRC-32C 小端校验和与 4B 填充、多 Chunk 捆绑 | `crc32c/crc32c.mbt`, `packet/packet.mbt` | 校验和位于报文第 8..12 字节，计算时该 4B 置零并按 **little-endian** 写入；编码自动按 4 字节对齐补零，解码兼容末 Chunk 省略尾随填充并严格拒绝篡改 |
 | **RFC 9260 §3.2 & §3.3** | §3.3 全部 13 类 Chunk 与未知 Chunk 高 2 位处理规则（第 14 类 `FORWARD_TSN` 定义于 RFC 3758 §3.2） | `packet/chunks.mbt` | 覆盖 `DATA`/`INIT`/`INIT_ACK`/`SACK`/`HEARTBEAT`/`HEARTBEAT_ACK`/`ABORT`/`SHUTDOWN`/`SHUTDOWN_ACK`/`ERROR`/`COOKIE_ECHO`/`COOKIE_ACK`/`SHUTDOWN_COMPLETE`/`FORWARD_TSN`；未知 Chunk 按高 2 位处理（`00`/`01` 抛 `UnknownCriticalChunk`，`10`/`11` 安全跳过） |
 | **RFC 9260 §5.1** | 无状态抗 SYN Flood 4-Way Cookie 握手 | `cookie/hmac_sha256.mbt`, `association/assoc.mbt` | `INIT` → `INIT_ACK`（携带 64B HMAC-SHA256 Cookie TLV `0x0007`）→ `COOKIE_ECHO` → `COOKIE_ACK`；服务端通过 `process_stateless_init` 零会话内存分配签发 Cookie，收到 `COOKIE_ECHO` 后才建立关联 |
+| **RFC 9260 §5.2.4 / §5.2.5** | TCB 已存在时的 `COOKIE_ECHO` 重发处理与重复 `COOKIE_ACK` 处置 | `association/assoc.mbt` | 非 `Closed` 状态收到 `COOKIE_ECHO`：先按 §5.1.5 恒定时间 HMAC/格式/过期校验，再比对 State Cookie 与当前关联 Verification Tag——Tag 全匹配（§5.2.4 Case E / Table 12 Action D）识别为 T1-cookie 合法重发，重发 `COOKIE_ACK` 并完整保持状态/TSN/队列/拥塞控制（超期但 Tag 匹配仍按 Case E 视为有效）；Tag 不匹配（他关联 Cookie、新 VTag 重启尝试）抛 `SecurityViolation` 防劫持；已建连/关闭中收到重复 `COOKIE_ACK` 按 §5.2.5 静默丢弃，`Closed`/`CookieWait` 注入仍拒绝 |
 | **RFC 9260 §6.5 / §6.6 / §6.9** | 多流有序/无序消息交付与 B/E 分片重组 | `association/recv_queue.mbt`, `association/send_queue.mbt` | 按 `max_payload_size`（默认 1200B）自动切分 `B`/`E` 分片并捆绑；接收端为每条 `stream_id` 独立维护 `next_ssn` 与分片重组队列，彻底消除跨流队头阻塞；`U=1` 无序消息不占 SSN 直接交付 |
 | **RFC 9260 §6.1 / §6.2 / §6.3 / §6.7 & §7.2** | DATA 传输、SACK（Gap Ack Blocks + Duplicate TSNs）、快速重传与拥塞控制 | `association/recv_queue.mbt`, `association/send_queue.mbt` | 精确上报 `cum_tsn_ack`、`gap_blocks` 与 `dup_tsns`；支持 3 次缺失快速重传、Slow Start / Congestion Avoidance 拥塞窗口控制、Jacobson/Karels RTT/RTO 估算与 T3-rtx 指数退避 |
 | **RFC 9260 §8.3 / §8.5 / §8.5.1** | HEARTBEAT 保活、Verification Tag 防注入与 ABORT 防伪造（§8.4 OOTB 完整处置由宿主 demux 承担，见 §2.2） | `association/assoc.mbt` | 强制校验报文 `verification_tag`（`INIT` 必须为 0，已建连必须匹配 `local_vtag`）；错 VTag 伪造 `ABORT` 静默忽略；支持 `HEARTBEAT` / `HEARTBEAT_ACK` 往返与 3-Way `SHUTDOWN` 优雅关闭 |
@@ -102,6 +103,7 @@ flowchart TD
 3. **RFC 6525（Stream Reconfiguration / 动态流重置）**：关联流数量在 `INIT`/`INIT_ACK` 握手阶段协商固定，不支持运行时动态增删或重置流 SSN。
 4. **操作系统 UDP / Raw SCTP Socket FFI 绑定**：`moonsctp` 刻意设计为纯 Sans-I/O 协议核心，不含 POSIX/WinSock 套接字或系统定时器 FFI，由宿主应用提供收发通道与单调时钟 `now_ms`。
 5. **RFC 9260 §8.4 OOTB 包完整处置**：对不属于任何关联的合法包按 §8.4(5)/(8) 回 `SHUTDOWN_COMPLETE` / `ABORT`（T=1）响应不在本期范围内——Sans-I/O 架构下「报文 → 关联」的 demux 由宿主承担，库内已建连状态机的错 VTag 报文按 §8.5.1 静默忽略。
+6. **RFC 9260 §5.2.4 Association Restart（新 Verification Tag 重启同一关联）**：Table 12 的 Action A / Action B（对端崩溃重启或双向同时建连后以新 Tag 重建同一关联）不在本期范围内——Sans-I/O 单关联实例模型下一个 `Association` 对象绑定单一 `local_vtag`/`peer_vtag` 关联身份，不支持原地将携带新 Tag 的 State Cookie 解包为新 TCB；此类报文一律按防劫持语义抛出 `SecurityViolation`。合法重发不受影响：同一关联 Tag 全匹配的 `COOKIE_ECHO` 按 §5.2.4 Action D 重发 `COOKIE_ACK` 并保持状态。
 
 ---
 
@@ -116,7 +118,7 @@ flowchart TD
 ### 3.2 无状态抗 SYN Flood HMAC-SHA256 Cookie 与防劫持边界（`cookie/` & `association/assoc.mbt`）
 
 - 服务端调用静态入口 `Association::process_stateless_init(cfg, raw_init, now_ms)` 响应 `INIT`：严格校验 `dst_port == cfg.local_port && src_port != 0U`、零 VTag 及非零流数，在**不分配任何关联状态或接收/发送缓冲区**的前提下，将协商元数据（`local_vtag`、`peer_vtag`、`local_tsn`、`peer_tsn`、`out_streams`、`in_streams`、`peer_arwnd`、`created_ms` 共 32B）与 32B `HMAC-SHA256(cookie_secret, payload)` 封装为 64B State Cookie 随 `INIT_ACK` 返回。
-- 收到 `COOKIE_ECHO` 时，强制要求服务端处于 `Closed` 状态（已建连等非 `Closed` 状态收到新 `COOKIE_ECHO` 立即抛出 `SecurityViolation`，杜绝合法 Cookie 覆写活跃会话的劫持攻击）；`open_cookie` 先校验长度（64B），再用无短路恒定时间 `@cookie.ct_eq` 验证 32B MAC，最后校验 `now_ms - created_ms <= cookie_lifetime_ms`（防过期 Cookie），并结合带 256 条 FIFO 容量上限的 `consumed_cookies` 重放表阻止重复建连与内存无限增长。
+- 收到 `COOKIE_ECHO` 时按 RFC 9260 §5.2.4 区分合法重发与劫持：`Closed` 状态走完整建连路径；非 `Closed` 状态（TCB 已存在）先以 `open_cookie` 做与建连路径一致的恒定时间 MAC/过期/格式校验（失败仍抛 `SecurityViolation`），再比对 Cookie 载荷与当前关联身份（`local_vtag`/`peer_vtag`）——全匹配即 T1-cookie 合法重发（§5.2.4 Case E / Table 12 Action D），仅重发 `COOKIE_ACK` 且不触碰任何 TSN/队列/计时器/拥塞状态，Cookie 超期但 Tag 匹配仍按 §5.2.4 Case E 视为有效；Tag 不匹配（他关联 Cookie、新 VTag 重启尝试）一律抛出 `SecurityViolation`，杜绝 Cookie 覆写活跃会话的劫持攻击。`open_cookie` 先校验长度（64B），再用无短路恒定时间 `@cookie.ct_eq` 验证 32B MAC，最后校验 `now_ms - created_ms <= cookie_lifetime_ms`（防过期 Cookie），并结合带 256 条 FIFO 容量上限的 `consumed_cookies` 重放表在 `Closed` 状态阻止重复建连与内存无限增长（关联拆除后重放同 Cookie 仍被拒绝）；已建连/关闭中收到重复 `COOKIE_ACK` 按 §5.2.5 静默丢弃（多次 T1-cookie 重发必然产生多条 `COOKIE_ACK`），`Closed`/`CookieWait` 注入仍拒绝。
 
 ### 3.3 每流独立 `RecvTracker` 消除跨流队头阻塞与多层防 OOM 上限（`association/recv_queue.mbt`）
 

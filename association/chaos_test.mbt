@@ -591,3 +591,265 @@ test "chaos 5: RFC 1982 32-bit TSN wraparound across 0xFFFFFFFF -> 0x00000000 wi
     assert_eq(server_msgs[i].payload, expected[i])
   }
 }
+
+///|
+test "chaos 6: COOKIE_ACK loss -> T1-cookie COOKIE_ECHO retransmit -> server re-answers per RFC 9260 Section 5.2.4 -> handshake completes with DATA" {
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    1000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    2000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let client = @association.Association::new_client(c_cfg)
+  let init_pkts = client.connect(0UL)
+  let init_ack = @association.Association::process_stateless_init(
+    s_cfg,
+    init_pkts[0][:],
+    5UL,
+  )
+  let _ = client.handle_packet(init_ack[:], 10UL)
+  assert_eq(client.state(), @association.AssocState::CookieEchoed)
+  let cookie_echo = client.poll_outbound()
+  assert_eq(cookie_echo.length(), 1)
+
+  let server = @association.Association::new_server(s_cfg)
+  let server_evs = server.handle_packet(cookie_echo[0][:], 15UL)
+  assert_eq(server_evs, [@association.Event::Connected])
+  assert_eq(server.state(), @association.AssocState::Established)
+  // The server's first COOKIE_ACK is lost by the network (never delivered)
+  let lost_ack = server.poll_outbound()
+  assert_eq(lost_ack.length(), 1)
+
+  // Client T1-cookie timer fires and retransmits the byte-identical COOKIE_ECHO
+  let _ = client.tick(1010UL)
+  let ce_retrans = client.poll_outbound()
+  assert_eq(ce_retrans.length(), 1)
+  assert_eq(ce_retrans[0], cookie_echo[0])
+  assert_eq(client.stats().retransmissions, 1)
+
+  // Server in Established re-answers COOKIE_ACK per RFC 9260 Section 5.2.4
+  // (case E / Table 12 Action D): state kept, no duplicate Connected event,
+  // no TSN/queue/congestion reset.
+  let retx_evs = server.handle_packet(ce_retrans[0][:], 1015UL)
+  assert_eq(retx_evs.length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
+  let ack_again = server.poll_outbound()
+  assert_eq(ack_again.length(), 1)
+  let ack_pkt = @packet.decode_packet(ack_again[0][:]) catch {
+    _ => abort("decode COOKIE_ACK failed")
+  }
+  match ack_pkt.chunks[0] {
+    @packet.Chunk::CookieAck => ()
+    _ => abort("expected COOKIE_ACK chunk")
+  }
+  assert_eq(ack_pkt.verification_tag, c_cfg.local_vtag)
+
+  // Client completes the handshake with the re-answered COOKIE_ACK
+  let client_evs = client.handle_packet(ack_again[0][:], 1020UL)
+  assert_eq(client_evs, [@association.Event::Connected])
+  assert_eq(client.state(), @association.AssocState::Established)
+
+  // Bidirectional DATA flows on the recovered association
+  client.send(
+    b"after-loss-hello",
+    @association.SendOptions::reliable(0U, ppid=7U),
+    1030UL,
+  )
+  let c_out = client.poll_outbound()
+  assert_eq(c_out.length(), 1)
+  let s_evs = server.handle_packet(c_out[0][:], 1040UL)
+  assert_eq(s_evs, [
+    @association.Event::Message({
+      stream_id: 0U,
+      ppid: 7U,
+      unordered: false,
+      payload: b"after-loss-hello",
+    }),
+  ])
+  let s_sack = server.poll_outbound()
+  for i = 0; i < s_sack.length(); i = i + 1 {
+    let _ = client.handle_packet(s_sack[i][:], 1050UL)
+  }
+  server.send(
+    b"after-loss-reply",
+    @association.SendOptions::reliable(1U, ppid=8U),
+    1060UL,
+  )
+  let s_out = server.poll_outbound()
+  assert_eq(s_out.length(), 1)
+  let c_evs = client.handle_packet(s_out[0][:], 1070UL)
+  assert_eq(c_evs, [
+    @association.Event::Message({
+      stream_id: 1U,
+      ppid: 8U,
+      unordered: false,
+      payload: b"after-loss-reply",
+    }),
+  ])
+}
+
+///|
+test "chaos 7: expired-but-tag-matching COOKIE_ECHO retransmission accepted per RFC 9260 Section 5.2.4 case E" {
+  // Same parameters as establish_pair(1000U, 2000U, 4U, 0UL)
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    1000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    2000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let (client, server) = establish_pair(1000U, 2000U, 4U, 0UL)
+  // Recreate the association's own state cookie with a timestamp far beyond
+  // the 60s cookie lifetime: per Section 5.2.4 step 3 a State Cookie whose
+  // Verification Tags match the current association stays valid even if the
+  // lifespan is exceeded (client retransmitting after extreme T1-cookie
+  // backoff).
+  let stale_payload : @cookie.CookiePayload = {
+    local_vtag: s_cfg.local_vtag,
+    peer_vtag: c_cfg.local_vtag,
+    local_tsn: s_cfg.initial_tsn,
+    peer_tsn: c_cfg.initial_tsn,
+    out_streams: 4U,
+    in_streams: 4U,
+    peer_arwnd: 65536U,
+    created_ms: 0UL,
+  }
+  let stale_cookie = @cookie.seal_cookie(s_cfg.cookie_secret, stale_payload)
+  let stale_echo = encode_raw({
+    src_port: c_cfg.local_port,
+    dst_port: s_cfg.local_port,
+    verification_tag: s_cfg.local_vtag,
+    chunks: [@packet.Chunk::CookieEcho(stale_cookie)],
+  })
+  let now = 100UL + s_cfg.cookie_lifetime_ms + 5000UL
+  let evs = server.handle_packet(stale_echo[:], now)
+  assert_eq(evs.length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
+  let ca = server.poll_outbound()
+  assert_eq(ca.length(), 1)
+  let ack_pkt = @packet.decode_packet(ca[0][:]) catch {
+    _ => abort("decode COOKIE_ACK failed")
+  }
+  match ack_pkt.chunks[0] {
+    @packet.Chunk::CookieAck => ()
+    _ => abort("expected COOKIE_ACK chunk")
+  }
+  // Session fully intact: DATA still flows afterwards
+  client.send(
+    b"post-stale-retx",
+    @association.SendOptions::reliable(0U),
+    now + 10UL,
+  )
+  let c_out = client.poll_outbound()
+  assert_eq(c_out.length(), 1)
+  let s_evs = server.handle_packet(c_out[0][:], now + 20UL)
+  assert_eq(s_evs.length(), 1)
+}
+
+///|
+test "chaos 8: COOKIE_ECHO retransmission during ShutdownPending keeps state; late duplicate COOKIE_ACK silently discarded per RFC 9260 Section 5.2.5" {
+  // Same parameters as establish_pair(1000U, 2000U, 4U, 0UL)
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    1000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    2000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let (client, server) = establish_pair(1000U, 2000U, 4U, 0UL)
+  // Unacknowledged outstanding data parks the server in ShutdownPending
+  server.send(b"drain-me", @association.SendOptions::reliable(0U), 100UL)
+  let data_pkt = server.poll_outbound()
+  assert_eq(data_pkt.length(), 1)
+  server.shutdown(110UL)
+  assert_eq(server.state(), @association.AssocState::ShutdownPending)
+
+  // A stale/duplicated COOKIE_ECHO of the same association arrives
+  let again_payload : @cookie.CookiePayload = {
+    local_vtag: s_cfg.local_vtag,
+    peer_vtag: c_cfg.local_vtag,
+    local_tsn: s_cfg.initial_tsn,
+    peer_tsn: c_cfg.initial_tsn,
+    out_streams: 4U,
+    in_streams: 4U,
+    peer_arwnd: 65536U,
+    created_ms: 50UL,
+  }
+  let again_cookie = @cookie.seal_cookie(s_cfg.cookie_secret, again_payload)
+  let again_echo = encode_raw({
+    src_port: c_cfg.local_port,
+    dst_port: s_cfg.local_port,
+    verification_tag: s_cfg.local_vtag,
+    chunks: [@packet.Chunk::CookieEcho(again_cookie)],
+  })
+  let retx_evs = server.handle_packet(again_echo[:], 120UL)
+  assert_eq(retx_evs.length(), 0)
+  // Shutdown state is preserved (RFC 9260 Section 5.2.4 Action D keeps the TCB)
+  assert_eq(server.state(), @association.AssocState::ShutdownPending)
+  let ca = server.poll_outbound()
+  assert_eq(ca.length(), 1)
+
+  // The already-Established client receives the late duplicate COOKIE_ACK:
+  // silently discarded per RFC 9260 Section 5.2.5 (no violation, no events)
+  let late_evs = client.handle_packet(ca[0][:], 130UL)
+  assert_eq(late_evs.length(), 0)
+  assert_eq(client.state(), @association.AssocState::Established)
+
+  // The shutdown then completes normally once the outstanding data drains
+  let data_evs = client.handle_packet(data_pkt[0][:], 140UL)
+  assert_eq(data_evs.length(), 1)
+  let sack = client.poll_outbound()
+  for i = 0; i < sack.length(); i = i + 1 {
+    let _ = server.handle_packet(sack[i][:], 150UL)
+  }
+  assert_eq(server.state(), @association.AssocState::ShutdownSent)
+  let sd_pkts = server.poll_outbound()
+  assert_eq(sd_pkts.length(), 1)
+  let c_sd_evs = client.handle_packet(sd_pkts[0][:], 160UL)
+  assert_eq(c_sd_evs, [@association.Event::PeerShutdown])
+  assert_eq(client.state(), @association.AssocState::ShutdownAckSent)
+  let sda_pkts = client.poll_outbound()
+  assert_eq(sda_pkts.length(), 1)
+  let s_sda_evs = server.handle_packet(sda_pkts[0][:], 170UL)
+  assert_eq(s_sda_evs, [@association.Event::Closed])
+  assert_eq(server.state(), @association.AssocState::Closed)
+  let comp_pkts = server.poll_outbound()
+  assert_eq(comp_pkts.length(), 1)
+  let c_comp_evs = client.handle_packet(comp_pkts[0][:], 180UL)
+  assert_eq(c_comp_evs, [@association.Event::Closed])
+  assert_eq(client.state(), @association.AssocState::Closed)
+}
