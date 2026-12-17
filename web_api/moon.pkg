@@ -1,3 +1,9 @@
+// Declare the package kind explicitly (moon 0.1.20261207+ warns [0027] when a
+// package configures `link` without `pkgtype`, and `moon check -d` denies it).
+// web_api produces a library artifact for an external JS host, hence
+// `foreign_library` (see moonbitlang/moon docs/manual-zh/src/package.md).
+pkgtype(kind: "foreign_library")
+
 import {
   "CoolrfulDARkness/moonsctp" @sctp,
   "CoolrfulDARkness/moonsctp/association" @assoc,
