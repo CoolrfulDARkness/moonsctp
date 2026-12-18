@@ -199,7 +199,45 @@ def seal_cookie_py(
 
 
 def verify_and_parse_cookie_py(secret: bytes, cookie: bytes) -> dict[str, int]:
-    assert len(cookie) == 64, f"expected 64B cookie, got {len(cookie)}"
+    """Verifies and parses a MoonSCTP State Cookie.
+
+    Accepts both wire formats (RFC 9260 §5.2.2):
+    - 64-byte format v1: 32B body (8 fields) + 32B HMAC-SHA256.
+    - 76-byte format v2: 44B body (8 fields + format_version + local/peer
+      Tie-Tags) + 32B HMAC-SHA256.
+    """
+    if len(cookie) == 76:
+        body, mac = cookie[:44], cookie[44:]
+        expected = hmac.new(secret, body, hashlib.sha256).digest()
+        assert hmac.compare_digest(expected, mac), "HMAC-SHA256 cookie MAC mismatch"
+        (
+            lv,
+            pv,
+            lt,
+            pt,
+            os_,
+            is_,
+            arwnd,
+            created_ms,
+            fmt_version,
+            local_tie,
+            peer_tie,
+        ) = struct.unpack(">IIIIHHIQIII", body)
+        assert fmt_version == 2, f"expected format-v2 cookie, got v{fmt_version}"
+        return {
+            "local_vtag": lv,
+            "peer_vtag": pv,
+            "local_tsn": lt,
+            "peer_tsn": pt,
+            "out_streams": os_,
+            "in_streams": is_,
+            "peer_arwnd": arwnd,
+            "created_ms": created_ms,
+            "format_version": fmt_version,
+            "local_tie_tag": local_tie,
+            "peer_tie_tag": peer_tie,
+        }
+    assert len(cookie) == 64, f"expected 76B v2 or 64B v1 cookie, got {len(cookie)}"
     body, mac = cookie[:32], cookie[32:]
     expected = hmac.new(secret, body, hashlib.sha256).digest()
     assert hmac.compare_digest(expected, mac), "HMAC-SHA256 cookie MAC mismatch"
@@ -213,6 +251,9 @@ def verify_and_parse_cookie_py(secret: bytes, cookie: bytes) -> dict[str, int]:
         "in_streams": is_,
         "peer_arwnd": arwnd,
         "created_ms": created_ms,
+        "format_version": 1,
+        "local_tie_tag": 0,
+        "peer_tie_tag": 0,
     }
 
 
@@ -483,7 +524,11 @@ def main(argv: list[str] | None = None) -> int:
         assert parsed_cookie["peer_vtag"] == 0x11223344
         assert parsed_cookie["peer_tsn"] == 0xFFFFFFFE
         assert parsed_cookie["created_ms"] == 1780272000123
-        record("MoonSCTP->Python HMAC-SHA256 Cookie", True, "64B cookie MAC & all 8 payload fields verified")
+        record(
+            "MoonSCTP->Python HMAC-SHA256 Cookie",
+            True,
+            f"{len(kv['COOKIE_WIRE'])}B v{parsed_cookie['format_version']} cookie MAC & all payload fields verified (incl. format_version + Tie-Tags)",
+        )
 
         # 1.3 Dissect PKT_INIT
         d_init = dissect_sctp_packet(kv["PKT_INIT"])
@@ -502,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
         assert c0["type"] == CHUNK_INIT_ACK and c0["initiate_tag"] == 0x55667788
         assert c0["state_cookie"] == kv["COOKIE_WIRE"] and c0["forward_tsn_supported"] is True
         verify_and_parse_cookie_py(kv["COOKIE_SECRET"], c0["state_cookie"])
-        record("MoonSCTP->Python Wire Dissect: INIT_ACK", True, f"{len(kv['PKT_INIT_ACK'])}B, 64B HMAC Cookie TLV 0x0007 verified")
+        record("MoonSCTP->Python Wire Dissect: INIT_ACK", True, f"{len(kv['PKT_INIT_ACK'])}B, {len(kv['COOKIE_WIRE'])}B HMAC Cookie TLV 0x0007 verified")
 
         # 1.5 Dissect PKT_COOKIE_ECHO_ACK
         d_ce = dissect_sctp_packet(kv["PKT_COOKIE_ECHO_ACK"])
@@ -688,6 +733,7 @@ test "Python -> MoonSCTP: bundled DATA(TSN wrap)+SACK+FORWARD_TSN decode & byte-
       unordered: false,
       beginning: true,
       ending: true,
+      immediate: false,
       payload: expected_p1,
     }}),
   )
@@ -701,6 +747,7 @@ test "Python -> MoonSCTP: bundled DATA(TSN wrap)+SACK+FORWARD_TSN decode & byte-
       unordered: true,
       beginning: true,
       ending: true,
+      immediate: false,
       payload: expected_p2,
     }}),
   )

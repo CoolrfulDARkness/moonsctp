@@ -13,6 +13,9 @@ test "consumer 1: Castagnoli CRC-32C and stateless HMAC-SHA256 Cookie roundtrip"
     in_streams: 4U,
     peer_arwnd: 65536U,
     created_ms: 1000UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0x4D4F4F31U,
+    peer_tie_tag: 0x4D4F4F32U,
   }
   let wire = @sctp.seal_cookie(secret, payload)
   assert_eq(wire.length(), @cookie.COOKIE_WIRE_LEN)
