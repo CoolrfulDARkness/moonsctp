@@ -424,3 +424,332 @@ test "strict rejection of malformed packets, invalid chunk lengths, bad INIT, an
   let dec_skip = @packet.decode_packet(skip_pkt[:])
   assert_eq(dec_skip.chunks, [@packet.CookieAck])
 }
+
+///|
+fn bytes_from_fixed(arr : FixedArray[Byte]) -> Bytes {
+  Bytes::from_array(arr)
+}
+
+///|
+/// Identity helper so byte-array literals elaborate as `FixedArray[Byte]`.
+fn fa(arr : FixedArray[Byte]) -> FixedArray[Byte] {
+  arr
+}
+
+///|
+test "RFC 9260 §3.3.2.1.1/§3.3.2.1.2 IPv4/IPv6 address TLV encode exact bytes" {
+  let v4 = fa([b'\xC0', b'\xA8', b'\x01', b'\x07'])
+  let enc4 = @packet.encode_ipv4_address_param(v4)
+  assert_eq(
+    enc4,
+    Bytes::from_array([
+      b'\x00', b'\x05', b'\x00', b'\x08', b'\xC0', b'\xA8', b'\x01', b'\x07',
+    ]),
+  )
+  let v6 = fa([
+    b'\x20', b'\x01', b'\x0D', b'\xB8', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00',
+    b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x01',
+  ])
+  let enc6 = @packet.encode_ipv6_address_param(v6)
+  assert_eq(
+    enc6,
+    Bytes::from_array([
+      b'\x00', b'\x06', b'\x00', b'\x14', b'\x20', b'\x01', b'\x0D', b'\xB8', b'\x00',
+      b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00',
+      b'\x00', b'\x01',
+    ]),
+  )
+  // Wrong-length inputs are rejected.
+  let bad4 = try {
+    ignore(@packet.encode_ipv4_address_param(fa([b'\x01', b'\x02', b'\x03'])))
+    false
+  } catch {
+    @packet.InvalidParameter(_) => true
+    _ => false
+  }
+  assert_true(bad4)
+  let bad6 = try {
+    ignore(@packet.encode_ipv6_address_param(fa([b'\x01', b'\x02'])))
+    false
+  } catch {
+    @packet.InvalidParameter(_) => true
+    _ => false
+  }
+  assert_true(bad6)
+}
+
+///|
+test "RFC 9260 §3.3.2.1.3 cookie preservative TLV encodes type 9 / length 8" {
+  let cp = @packet.encode_cookie_preservative(5000U)
+  assert_eq(
+    cp,
+    Bytes::from_array([
+      b'\x00', b'\x09', b'\x00', b'\x08', b'\x00', b'\x00', b'\x13', b'\x88',
+    ]),
+  )
+}
+
+///|
+test "RFC 9260 §3.3.2.1.5 supported address types encode + decode round-trip" {
+  let sat = @packet.encode_supported_address_types([5, 6])
+  // Length = 4 + 2*2 = 8 -> exact 4-byte alignment, no padding.
+  assert_eq(
+    sat,
+    Bytes::from_array([
+      b'\x00', b'\x0C', b'\x00', b'\x08', b'\x00', b'\x05', b'\x00', b'\x06',
+    ]),
+  )
+  assert_eq(@packet.decode_supported_address_types(sat), [5, 6])
+  // Odd entry count requires zero padding after the last 16-bit type.
+  let sat1 = @packet.encode_supported_address_types([6])
+  assert_eq(
+    sat1,
+    Bytes::from_array([
+      b'\x00', b'\x0C', b'\x00', b'\x06', b'\x00', b'\x06', b'\x00', b'\x00',
+    ]),
+  )
+  assert_eq(@packet.decode_supported_address_types(sat1), [6])
+  // The deprecated Host Name Address type (11) is rejected when sending and
+  // ignored when receiving (RFC 9260 §3.3.2.1.5).
+  let bad_sat = try {
+    ignore(@packet.encode_supported_address_types([5, 11, 6]))
+    false
+  } catch {
+    @packet.InvalidParameter(_) => true
+    _ => false
+  }
+  assert_true(bad_sat)
+  let with_hostname = Bytes::from_array([
+    b'\x00', b'\x0C', b'\x00', b'\x08', b'\x00', b'\x05', b'\x00', b'\x0B',
+  ])
+  assert_eq(@packet.decode_supported_address_types(with_hostname), [5])
+  // Malformed TLVs raise instead of returning partial data.
+  let truncated = Bytes::from_array([b'\x00', b'\x0C', b'\x00'])
+  let r_trunc = try {
+    ignore(@packet.decode_supported_address_types(truncated))
+    false
+  } catch {
+    @packet.InvalidParameter(_) => true
+    _ => false
+  }
+  assert_true(r_trunc)
+  let odd_len = Bytes::from_array([
+    b'\x00', b'\x0C', b'\x00', b'\x05', b'\x00', b'\x05', b'\x00',
+  ])
+  let r_odd = try {
+    ignore(@packet.decode_supported_address_types(odd_len))
+    false
+  } catch {
+    @packet.InvalidParameter(_) => true
+    _ => false
+  }
+  assert_true(r_odd)
+  let wrong_type = Bytes::from_array([b'\x00', b'\x0D', b'\x00', b'\x04'])
+  let r_type = try {
+    ignore(@packet.decode_supported_address_types(wrong_type))
+    false
+  } catch {
+    @packet.InvalidParameter(_) => true
+    _ => false
+  }
+  assert_true(r_type)
+}
+
+///|
+test "parse_address_params extracts v4/v6/混合 addresses in wire order and skips other TLVs" {
+  let v4_a = @packet.encode_ipv4_address_param(
+    fa([b'\x0A', b'\x00', b'\x00', b'\x01']),
+  )
+  let v6_a = @packet.encode_ipv6_address_param(
+    fa([
+      b'\xFE', b'\x80', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00',
+      b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x02',
+    ]),
+  )
+  let v4_b = @packet.encode_ipv4_address_param(
+    fa([b'\xC0', b'\xA8', b'\x0A', b'\x0B']),
+  )
+  // Bundle: cookie preservative (type 9) first, then v4, v6, v4, supported
+  // address types (type 12), and an unknown critical (action 00) parameter —
+  // none of the non-address TLVs may interrupt the extraction.
+  let sat = @packet.encode_supported_address_types([5, 6])
+  let unknown = Bytes::from_array([b'\x80', b'\x01', b'\x00', b'\x04'])
+  let mixed : Array[Byte] = []
+  append_bytes(mixed, @packet.encode_cookie_preservative(1000U))
+  append_bytes(mixed, v4_a)
+  append_bytes(mixed, v6_a)
+  append_bytes(mixed, v4_b)
+  append_bytes(mixed, sat)
+  append_bytes(mixed, unknown)
+  let got = @packet.parse_address_params(Bytes::from_array(mixed))
+  assert_eq(got.length(), 3)
+  assert_eq(got[0], bytes_from_fixed([b'\x0A', b'\x00', b'\x00', b'\x01']))
+  assert_eq(
+    got[1],
+    bytes_from_fixed([
+      b'\xFE', b'\x80', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00',
+      b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x02',
+    ]),
+  )
+  assert_eq(got[2], bytes_from_fixed([b'\xC0', b'\xA8', b'\x0A', b'\x0B']))
+  // No address parameters at all -> empty list.
+  assert_eq(
+    @packet.parse_address_params(@packet.encode_cookie_preservative(1U)),
+    [],
+  )
+  assert_eq(@packet.parse_address_params(b""), [])
+}
+
+///|
+test "parse_address_params skips illegal-length address TLVs and stops cleanly at a truncated tail" {
+  // IPv4 TLV with a wrong value length (plen = 6, padded to the 8-byte
+  // boundary): skipped entirely, the well-formed IPv4 TLV after it is
+  // still extracted.
+  let broken_v4 = Bytes::from_array([
+    b'\x00', b'\x05', b'\x00', b'\x06', b'\x01', b'\x02', b'\xAA', b'\xBB',
+  ])
+  let good_v4 = @packet.encode_ipv4_address_param(
+    fa([b'\x7F', b'\x00', b'\x00', b'\x01']),
+  )
+  let blob : Array[Byte] = []
+  append_bytes(blob, broken_v4)
+  append_bytes(blob, good_v4)
+  let got = @packet.parse_address_params(Bytes::from_array(blob))
+  assert_eq(got.length(), 1)
+  assert_eq(got[0], bytes_from_fixed([b'\x7F', b'\x00', b'\x00', b'\x01']))
+  // A header whose Length extends past the buffer ends the walk (no raise).
+  let bad_len = Bytes::from_array([
+    b'\x00', b'\x06', b'\x00', b'\x14', b'\x01', b'\x02',
+  ])
+  assert_eq(@packet.parse_address_params(bad_len), [])
+  // A truncated 2-byte tail is tolerated (no raise).
+  let trunc_tail = Bytes::from_array([b'\x00', b'\x05'])
+  assert_eq(@packet.parse_address_params(trunc_tail), [])
+  // An IPv6 TLV with a wrong value length is likewise skipped.
+  let blob6 : Array[Byte] = []
+  append_bytes(blob6, Bytes::from_array([b'\x00', b'\x06', b'\x00', b'\x10']))
+  for i = 0; i < 12; i = i + 1 {
+    blob6.push(b'\xEE')
+  }
+  append_bytes(blob6, good_v4)
+  let got6 = @packet.parse_address_params(Bytes::from_array(blob6))
+  assert_eq(got6.length(), 1)
+  assert_eq(got6[0], bytes_from_fixed([b'\x7F', b'\x00', b'\x00', b'\x01']))
+}
+
+///|
+fn append_bytes(dst : Array[Byte], src : Bytes) -> Unit {
+  for i = 0; i < src.length(); i = i + 1 {
+    dst.push(src[i])
+  }
+}
+
+///|
+fn push_u32(arr : Array[Byte], v : UInt32) -> Unit {
+  arr.push(((v >> 24) & 0xFFU).to_byte())
+  arr.push(((v >> 16) & 0xFFU).to_byte())
+  arr.push(((v >> 8) & 0xFFU).to_byte())
+  arr.push((v & 0xFFU).to_byte())
+}
+
+///|
+fn push_u16(arr : Array[Byte], v : UInt32) -> Unit {
+  arr.push(((v >> 8) & 0xFFU).to_byte())
+  arr.push((v & 0xFFU).to_byte())
+}
+
+///|
+fn init_chunk_bytes(chunk_type : Byte, body : Array[Byte]) -> Bytes {
+  let fixed = FixedArray::make(4 + body.length(), b'\x00')
+  fixed[0] = chunk_type
+  fixed[1] = b'\x00'
+  fixed[2] = (((4 + body.length()) >> 8) & 0xFF).to_byte()
+  fixed[3] = (4 + body.length()).to_byte()
+  for i = 0; i < body.length(); i = i + 1 {
+    fixed[4 + i] = body[i]
+  }
+  Bytes::from_array(fixed)
+}
+
+///|
+test "known address types never fall into the §3.2.1 unknown-parameter stop branch" {
+  // An IPv4 TLV followed by a Forward-TSN-Supported parameter: the address
+  // TLV must not stop INIT parameter parsing, so forward_tsn stays true.
+  let v4 = @packet.encode_ipv4_address_param(
+    fa([b'\xC0', b'\xA8', b'\x00', b'\x01']),
+  )
+  let fwd_tsn = Bytes::from_array([b'\xC0', b'\x00', b'\x00', b'\x04'])
+  let body : Array[Byte] = []
+  push_u32(body, 0xDEADBEEFU)
+  push_u32(body, 65536U)
+  push_u16(body, 16U)
+  push_u16(body, 16U)
+  push_u32(body, 1U)
+  append_bytes(body, v4)
+  append_bytes(body, fwd_tsn)
+  let pkt = raw_with_valid_crc(init_chunk_bytes(b'\x01', body), 7U)
+  let decoded = @packet.decode_packet(pkt[:])
+  let chunks = decoded.chunks
+  assert_eq(chunks.length(), 1)
+  match chunks[0] {
+    @packet.Init(init) => {
+      assert_true(init.forward_tsn_supported)
+      assert_true(!init.has_hostname)
+      assert_eq(init.unrecognized_params, [])
+    }
+    _ => assert_true(false)
+  }
+  // The full INIT/INIT-ACK wire round trip keeps the addresses extractable
+  // after a decode, and the known address TLVs are not echoed back as
+  // "Unrecognized Parameter" values.
+  let params : Array[Byte] = []
+  append_bytes(params, v4)
+  append_bytes(
+    params,
+    @packet.encode_ipv6_address_param(
+      fa([
+        b'\x20', b'\x01', b'\x0D', b'\xB8', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00',
+        b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x09',
+      ]),
+    ),
+  )
+  // INIT ACK requires a State Cookie TLV.
+  let cookie_tlv : Array[Byte] = [b'\x00', b'\x07', b'\x00', b'\x08']
+  append_bytes(
+    cookie_tlv,
+    Bytes::from_array([b'\xAA', b'\xBB', b'\xCC', b'\xDD']),
+  )
+  append_bytes(params, Bytes::from_array(cookie_tlv))
+  let body2 : Array[Byte] = []
+  push_u32(body2, 0x11223344U)
+  push_u32(body2, 65536U)
+  push_u16(body2, 16U)
+  push_u16(body2, 16U)
+  push_u32(body2, 9U)
+  append_bytes(body2, Bytes::from_array(params))
+  let pkt2 = raw_with_valid_crc(init_chunk_bytes(b'\x02', body2), 9U)
+  let decoded2 = @packet.decode_packet(pkt2[:])
+  assert_eq(decoded2.chunks.length(), 1)
+  match decoded2.chunks[0] {
+    @packet.InitAck(ack) => {
+      assert_eq(
+        ack.state_cookie,
+        Bytes::from_array([b'\xAA', b'\xBB', b'\xCC', b'\xDD']),
+      )
+      assert_eq(ack.unrecognized_params, [])
+    }
+    _ => assert_true(false)
+  }
+  // parse_address_params consumes the INIT parameter area only: everything
+  // after the 20-byte INIT fixed part.
+  let addrs = @packet.parse_address_params(Bytes::from_array(params))
+  assert_eq(addrs.length(), 2)
+  assert_eq(addrs[0], bytes_from_fixed([b'\xC0', b'\xA8', b'\x00', b'\x01']))
+  assert_eq(
+    addrs[1],
+    bytes_from_fixed([
+      b'\x20', b'\x01', b'\x0D', b'\xB8', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00',
+      b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x09',
+    ]),
+  )
+}

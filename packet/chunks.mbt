@@ -493,6 +493,16 @@ fn parse_init_params(
       // the type-8 wrapper) so the encode/decode round trip preserves the
       // §3.2.2 report; parsing continues with the following parameters.
       unrecognized.push(slice_view(params, pos + 4, plen - 4))
+      // RFC 9260 §3.3.2.1.1/.2/.3/.5: known address-family parameters.
+      // They are extracted by `parse_address_params` /
+      // `decode_supported_address_types`; here they are skipped so parsing
+      // continues with the following parameters instead of falling into
+      // the §3.2.1 unknown-parameter action-00 stop branch.
+    } else if ptype == PARAM_IPV4_ADDRESS ||
+      ptype == PARAM_IPV6_ADDRESS ||
+      ptype == PARAM_COOKIE_PRESERVATIVE ||
+      ptype == PARAM_SUPPORTED_ADDRESS_TYPES {
+      ()
     } else {
       // RFC 9260 §3.2.1 unknown parameter top-2-bit handling
       let action = (ptype >> 14) & 0x03U
@@ -712,4 +722,188 @@ fn decode_chunk(
       None
     }
   }
+}
+
+// ============================================================================
+// Address TLV Parameters (RFC 9260 §3.3.2.1.1 - §3.3.2.1.5, phase B step 1)
+// ============================================================================
+
+///|
+/// RFC 9260 §3.3.2.1.1 IPv4 Address parameter (type 5).
+pub const PARAM_IPV4_ADDRESS : UInt32 = 0x0005U
+
+///|
+/// RFC 9260 §3.3.2.1.2 IPv6 Address parameter (type 6).
+pub const PARAM_IPV6_ADDRESS : UInt32 = 0x0006U
+
+///|
+/// RFC 9260 §3.3.2.1.3 Cookie Preservative parameter (type 9, MAY level).
+pub const PARAM_COOKIE_PRESERVATIVE : UInt32 = 0x0009U
+
+///|
+/// RFC 9260 §3.3.2.1.5 Supported Address Types parameter (type 12).
+pub const PARAM_SUPPORTED_ADDRESS_TYPES : UInt32 = 0x000CU
+
+///|
+fn read_be16_bytes(buf : Bytes, off : Int32) -> UInt32 {
+  (buf[off].to_uint() << 8) | buf[off + 1].to_uint()
+}
+
+///|
+fn slice_bytes(buf : Bytes, off : Int32, len : Int32) -> Bytes {
+  let out = FixedArray::make(len, b'\x00')
+  for i = 0; i < len; i = i + 1 {
+    out[i] = buf[off + i]
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// Encodes an RFC 9260 §3.3.2.1.1 IPv4 Address parameter TLV
+/// (`Type = 5`, `Length = 8`, 4 address bytes, already 4-byte aligned).
+pub fn encode_ipv4_address_param(
+  octets : FixedArray[Byte],
+) -> Bytes raise PacketError {
+  if octets.length() != 4 {
+    raise InvalidParameter("IPv4 Address parameter requires exactly 4 bytes")
+  }
+  let out : Array[Byte] = []
+  push_be16(out, PARAM_IPV4_ADDRESS)
+  push_be16(out, 8U)
+  for i = 0; i < 4; i = i + 1 {
+    out.push(octets[i])
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// Encodes an RFC 9260 §3.3.2.1.2 IPv6 Address parameter TLV
+/// (`Type = 6`, `Length = 20`, 16 address bytes, already 4-byte aligned).
+pub fn encode_ipv6_address_param(
+  octets : FixedArray[Byte],
+) -> Bytes raise PacketError {
+  if octets.length() != 16 {
+    raise InvalidParameter("IPv6 Address parameter requires exactly 16 bytes")
+  }
+  let out : Array[Byte] = []
+  push_be16(out, PARAM_IPV6_ADDRESS)
+  push_be16(out, 20U)
+  for i = 0; i < 16; i = i + 1 {
+    out.push(octets[i])
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// Encodes an RFC 9260 §3.3.2.1.3 Cookie Preservative parameter TLV
+/// (`Type = 9`, `Length = 8`) carrying the suggested cookie life-span
+/// increment in milliseconds (MAY-level parameter, RFC fill alignment).
+pub fn encode_cookie_preservative(lifespan_increment_ms : UInt32) -> Bytes {
+  let out : Array[Byte] = []
+  push_be16(out, PARAM_COOKIE_PRESERVATIVE)
+  push_be16(out, 8U)
+  push_be32(out, lifespan_increment_ms)
+  Bytes::from_array(out)
+}
+
+///|
+/// Encodes an RFC 9260 §3.3.2.1.5 Supported Address Types parameter TLV
+/// (`Type = 12`, one 16-bit address type per entry, zero padding to the
+/// 4-byte boundary). The deprecated Host Name Address type (11) MUST NOT
+/// be advertised (§3.3.2.1.5) and is rejected here.
+pub fn encode_supported_address_types(
+  types : Array[Int32],
+) -> Bytes raise PacketError {
+  if types.length() > 32765 {
+    raise InvalidParameter("Supported Address Types parameter too large")
+  }
+  for i = 0; i < types.length(); i = i + 1 {
+    let t = types[i]
+    if t < 0 || t > 65535 {
+      raise InvalidParameter("address type must fit in 16 bits")
+    }
+    if t == 11 {
+      raise InvalidParameter(
+        "Host Name Address type (11) must not be advertised",
+      )
+    }
+  }
+  let out : Array[Byte] = []
+  let len = 4 + types.length() * 2
+  push_be16(out, PARAM_SUPPORTED_ADDRESS_TYPES)
+  push_be16(out, len.reinterpret_as_uint())
+  for i = 0; i < types.length(); i = i + 1 {
+    push_be16(out, types[i].reinterpret_as_uint())
+  }
+  push_pad4(out, len)
+  Bytes::from_array(out)
+}
+
+///|
+/// Extracts the raw address bytes of every IPv4 (type 5, 4 bytes) and
+/// IPv6 (type 6, 16 bytes) address parameter found in an INIT / INIT ACK
+/// parameter area, in wire order. Every other parameter type — including
+/// unknown ones — is skipped without interrupting the walk, so no unknown
+/// parameter ever interrupts address extraction. A known address TLV with
+/// an illegal value length is skipped, and a structurally unusable tail
+/// (truncated header, `Length` < 4 or extending past the area) simply ends
+/// the walk per the §3.2.1 receiver rules instead of raising, so one
+/// malformed parameter never poisons the whole parse.
+pub fn parse_address_params(init_params : Bytes) -> Array[Bytes] {
+  let addresses : Array[Bytes] = []
+  let n = init_params.length()
+  let mut pos = 0
+  while pos + 4 <= n {
+    let ptype = read_be16_bytes(init_params, pos)
+    let plen = read_be16_bytes(init_params, pos + 2).reinterpret_as_int()
+    if plen < 4 || pos + plen > n {
+      break
+    }
+    if ptype == PARAM_IPV4_ADDRESS {
+      if plen == 8 {
+        addresses.push(slice_bytes(init_params, pos + 4, 4))
+      }
+    } else if ptype == PARAM_IPV6_ADDRESS {
+      if plen == 20 {
+        addresses.push(slice_bytes(init_params, pos + 4, 16))
+      }
+    }
+    if pos + plen == n {
+      break
+    }
+    let pad = (4 - plen % 4) % 4
+    pos = pos + plen + pad
+  }
+  addresses
+}
+
+///|
+/// Decodes a Supported Address Types (type 12) TLV into the list of its
+/// 16-bit address type values. The deprecated Host Name Address type (11)
+/// MUST be ignored when receiving (§3.3.2.1.5). A wrong parameter type, a
+/// truncated header, a length outside the buffer or an odd value length
+/// raise `InvalidParameter` (the TLV is unusable as a whole).
+pub fn decode_supported_address_types(
+  param : Bytes,
+) -> Array[Int32] raise PacketError {
+  if param.length() < 4 {
+    raise InvalidParameter("truncated Supported Address Types TLV header")
+  }
+  let ptype = read_be16_bytes(param, 0)
+  if ptype != PARAM_SUPPORTED_ADDRESS_TYPES {
+    raise InvalidParameter("parameter is not Supported Address Types (type 12)")
+  }
+  let plen = read_be16_bytes(param, 2).reinterpret_as_int()
+  if plen < 4 || plen > param.length() || (plen - 4) % 2 != 0 {
+    raise InvalidParameter("invalid Supported Address Types TLV length")
+  }
+  let types : Array[Int32] = []
+  let entries = (plen - 4) / 2
+  for i = 0; i < entries; i = i + 1 {
+    let t = read_be16_bytes(param, 4 + i * 2).reinterpret_as_int()
+    if t != 11 {
+      types.push(t)
+    }
+  }
+  types
 }

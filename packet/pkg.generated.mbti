@@ -44,9 +44,29 @@ pub const FLAG_DATA_I : Byte = b'\x08'
 
 pub const FLAG_DATA_U : Byte = b'\x04'
 
+pub const PARAM_COOKIE_PRESERVATIVE : UInt32 = 0x0009
+
+pub const PARAM_IPV4_ADDRESS : UInt32 = 0x0005
+
+pub const PARAM_IPV6_ADDRESS : UInt32 = 0x0006
+
+pub const PARAM_SUPPORTED_ADDRESS_TYPES : UInt32 = 0x000C
+
 pub fn decode_packet(BytesView) -> Packet raise PacketError
 
+pub fn decode_supported_address_types(Bytes) -> Array[Int32] raise PacketError
+
+pub fn encode_cookie_preservative(UInt32) -> Bytes
+
+pub fn encode_ipv4_address_param(FixedArray[Byte]) -> Bytes raise PacketError
+
+pub fn encode_ipv6_address_param(FixedArray[Byte]) -> Bytes raise PacketError
+
 pub fn encode_packet(Packet) -> Bytes raise PacketError
+
+pub fn encode_supported_address_types(Array[Int32]) -> Bytes raise PacketError
+
+pub fn parse_address_params(Bytes) -> Array[Bytes]
 
 pub fn ssn_inc(UInt32) -> UInt32
 

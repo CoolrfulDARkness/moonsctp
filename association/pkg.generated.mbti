@@ -28,6 +28,8 @@ pub const DEFAULT_RTO_MIN_MS : UInt64 = 1000
 
 pub fn handle_ootb(Config, BytesView, UInt64) -> Bytes? raise AssocError
 
+pub fn path_new(Bytes, UInt64, pmtu? : Int32, error_threshold? : Int32, rto_initial_ms? : UInt64, rto_min_ms? : UInt64, rto_max_ms? : UInt64, hb_interval_ms? : UInt64) -> PathState
+
 // Errors
 #derive(Eq, @debug.Debug)
 pub suberror AssocError {
@@ -121,6 +123,51 @@ pub(all) enum Event {
   Restart
   PathActive(String)
   PathInactive(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PathState {
+  token : Bytes
+  mut state : PathStateKind
+  mut error_count : Int32
+  mut error_threshold : Int32
+  mut cwnd : Int32
+  mut ssthresh : Int32
+  mut partial_bytes_acked : Int32
+  mut srtt_ms : UInt64
+  mut rttvar_ms : UInt64
+  mut rto_ms : UInt64
+  mut has_rtt : Bool
+  mut pmtu : Int32
+  mut pmdcs : Int32
+  mut t3_deadline_ms : UInt64?
+  mut hb_deadline_ms : UInt64?
+  mut hb_backoff : Int32
+  mut last_sent_ms : UInt64?
+  mut flightsize : Int32
+  rto_initial_ms : UInt64
+  rto_min_ms : UInt64
+  rto_max_ms : UInt64
+  hb_interval_ms : UInt64
+  mut hb_sent_ms : UInt64?
+}
+pub fn PathState::mark_active(Self) -> Unit
+pub fn PathState::mark_inactive(Self) -> Unit
+pub fn PathState::on_cwnd_update(Self, Int32, Int32) -> Unit
+pub fn PathState::on_flightsize_change(Self, Int32) -> Unit
+pub fn PathState::on_hb_ack(Self, UInt64) -> Unit
+pub fn PathState::on_hb_send(Self, UInt64, Int32) -> Unit
+pub fn PathState::on_hb_timeout(Self, UInt64) -> Unit
+pub fn PathState::on_packet_sent(Self, Int32, UInt64) -> Unit
+pub fn PathState::on_rtt_sample(Self, UInt64, UInt64) -> Unit
+pub fn PathState::on_t3_retransmit_sent(Self, UInt64) -> Unit
+pub fn PathState::on_t3_timeout(Self, UInt64) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PathStateKind {
+  Unconfirmed
+  Active
+  Inactive
 }
 
 #derive(Eq, @debug.Debug)
