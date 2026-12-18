@@ -6,27 +6,27 @@
 
 ## 1. 五层验证闭环体系
 
-本项目构建“RFC 官方向量 + 零依赖 Python 独立线级双向对拍 + 确定性网络混沌仿真与安全对抗测试 + 三端零警告 CI 门禁（88 项全量测试）+ 12 项跨后端基准”五层验证闭环：
+本项目构建“RFC 官方向量 + 零依赖 Python 独立线级双向对拍 + 确定性网络混沌仿真与安全对抗测试 + 三端零警告 CI 门禁（133 项全量测试）+ 12 项跨后端基准”五层验证闭环：
 
 ```mermaid
 flowchart LR
     L1["Layer 1\nRFC 官方向量\nRFC 3720 App. B CRC-32C 校验值\nRFC 4231 / RFC 1982"]
     L2["Layer 2\nPython 独立线级对拍\nharness/interop_wire.py\n10/10 双向字节级互通"]
-    L3["Layer 3\n15 大混沌网络仿真\n+ 43 项安全对抗测试\n+ 9 项 RFC 9260 符合性测试"]
-    L4["Layer 4\n三端 88 项零警告回归\nWasm / JS / Native MSVC\nmoon fmt & .mbti 门禁"]
+    L3["Layer 3\n22 大混沌仿真（含 7 项多宿主全链）\n+ 43 项安全对抗 + 9 项符合性\n+ 32 项多宿主专项测试"]
+    L4["Layer 4\n三端 133 项零警告回归\nWasm / JS / Native MSVC\nmoon fmt & .mbti 门禁"]
     L5["Layer 5\n12 项三端性能基准\nbench/bench_wbtest.mbt\nmoon bench 实测"]
 
     L1 --> L2 --> L3 --> L4 --> L5
 ```
 
-### 1.1 各层验证覆盖明细与全仓 88 项测试分布
+### 1.1 各层验证覆盖明细与全仓 133 项测试分布
 
 | 验证层级 | 测试文件 / 工具路径 | 用例数 | 覆盖明细 |
 | :--- | :--- | :---: | :--- |
-| **Layer 1：IETF 官方向量与编解码单测** | `crc32c/crc32c_test.mbt`、`cookie/cookie_test.mbt`、`packet/packet_test.mbt` | **9** (`2 + 2 + 5`) | RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`"123456789"` → `0xE3069283` 等；CRC-32C 算法定义见 RFC 9260 §6.8 / Appendix A）；RFC 4231 HMAC-SHA256 官方向量与 76B format-v2 State Cookie（含 Tie-Tags）封/解/过期/防篡改及 v1 向后兼容；RFC 1982 32-bit TSN & 16-bit SSN 回绕边界；全部 14 类 Chunk 编解码往返、非 4 倍数多 Chunk 捆绑与畸形长度/保留标志位拒绝 |
+| **Layer 1：IETF 官方向量与编解码单测** | `crc32c/crc32c_test.mbt`、`cookie/cookie_test.mbt`、`packet/packet_test.mbt` | **15** (`2 + 2 + 11`) | RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`"123456789"` → `0xE3069283` 等；CRC-32C 算法定义见 RFC 9260 §6.8 / Appendix A）；RFC 4231 HMAC-SHA256 官方向量与 76B format-v2 State Cookie（含 Tie-Tags）封/解/过期/防篡改及 v1 向后兼容；RFC 1982 32-bit TSN & 16-bit SSN 回绕边界；全部 14 类 Chunk 编解码往返、非 4 倍数多 Chunk 捆绑与畸形长度/保留标志位拒绝、多宿主 IPv4/IPv6 地址 TLV 编解码往返 |
 | **Layer 2：零依赖 Python 独立线级双向对拍** | `harness/interop_wire.py`、`harness/interop_cli/`、`harness/wire_vectors_generated_test.mbt` | **3**（+10/10 脚本互验） | **10/10 PASS（纯 Python 3 标准库，无第三方依赖）**：① Phase 1（MoonSCTP Wasm → 独立 Python 解包器，8/8 PASS）：独立无表按位 Castagnoli `0x82F63B78` CRC-32C、HMAC-SHA256 Cookie、以及 6 类真实线级报文逐字段+4B 零填充+小端校验和核验；② Phase 2（Python 独立合成随机 RFC 9260 报文 → MoonSCTP Wasm & JS，2/2 PASS）：3 组生成向量解包与 `encode_packet` 逐字节规范等价 |
-| **Layer 3：确定性混沌仿真 + 安全对抗 + RFC 9260 符合性表驱动** | `association/chaos_test.mbt`、`association/adversarial_test.mbt`、`association/conformance_test.mbt` | **67** (`15 + 43 + 9`) | **15 大混沌仿真场景**：完整 4-Way 握手+双向收发+心跳+3-Way 关闭、跨流无队头阻塞、15% 丢包 + 乱序 + 重复包收敛、RFC 3758 `FORWARD_TSN` 跳帧、RFC 1982 回绕、丢 `COOKIE_ACK` 后 T1-cookie 重发收敛、Case E 超期重答、`ShutdownPending` 重发保持、对端崩溃重启（`Event::Restart`）、同时建连（Item B）、T1-init 8 次超限终止、**连续 T3 超限关闭（Association.Max.Retrans=10）+ SACK 清零**、T5-shutdown-guard、**零窗口指数退避探测**、Stale Cookie ERROR 静默丢弃；**43 项独立安全对抗测试**：CRC-32C 篡改、伪造/零 VTag、Cookie 篡改/过期/错密钥、100 伪造 INIT 抗 SYN Flood、未握手注入、错 VTag 伪造 ABORT 静默免疫、Table 12 未列组合静默丢弃、错误端口拦截、未来 SACK 防护、FORWARD_TSN 防误推、TSN 洪泛防 OOM、`a_rwnd` 饱和钳位、**§8.4 OOTB 矩阵（adv 33–40）**、HostName 参数 ABORT(cause 5)（adv 41）、**Item B 客户端态（adv 42–43）**、无效流 ERROR(cause 1)；**9 项 RFC 9260 符合性表驱动测试**：Table 12 七行组合逐行判定（t12 01）、Action A 重启重建 TCB + 拥塞初值复位（t12 02）、未列 X/M+Tie-Tag 静默丢弃（t12 03）、§9.2 SHUTDOWN-SENT 应答 DATA（sd 01）、SHUTDOWN-ACK-SENT 重发（sd 02）、Fast Recovery 全链路（fr 01）、§5.2.3 意外 INIT ACK 静默丢弃（a4）、§6.7 I 位（a14）、§3.2.1 Table 3 四类 action 位 + Unrecognized Parameter(8)（a15） |
-| **Layer 4：根门面与基准健壮性回归 + CI 门禁** | `moonsctp_test.mbt`、`moonsctp_wbtest.mbt`、`web_api/web_api_test.mbt`、`bench/bench_wbtest.mbt`、`.github/workflows/ci.yml` | **9** (`4 + 1 + 3 + 1`) | 根门面 API 与选项构造器黑盒/白盒回归（5 项）+ 基准套件正确性自检（1 项）；Linux & Windows MSVC 双平台 CI 强制 `moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d`、`moon test --target wasm/js/native -d`（全仓 **88/88** 零警告通过）及 `interop_wire.py` 跨语言对拍 |
+| **Layer 3：确定性混沌仿真 + 安全对抗 + RFC 9260 符合性表驱动 + 多宿主专项** | `association/chaos_test.mbt`、`association/multihoming_chaos_test.mbt`、`association/adversarial_test.mbt`、`association/conformance_test.mbt`、`association/multihoming_test.mbt`、`association/multihoming_b3_test.mbt`、`association/multihoming_wbtest.mbt`、`association/path_test.mbt` | **106** (`22 + 43 + 9 + 32`) | **22 大混沌仿真场景**（15 项单路径 + 7 项多宿主全链 chaos 16-22）：完整 4-Way 握手+双向收发+心跳+3-Way 关闭、跨流无队头阻塞、15% 丢包 + 乱序 + 重复包收敛、RFC 3758 `FORWARD_TSN` 跳帧、RFC 1982 回绕、丢 `COOKIE_ACK` 后 T1-cookie 重发收敛、Case E 超期重答、`ShutdownPending` 重发保持、对端崩溃重启（`Event::Restart`）、同时建连（Item B）、T1-init 8 次超限终止、连续 T3 超限关闭 + SACK 清零、T5-shutdown-guard、零窗口指数退避探测、Stale Cookie ERROR 静默丢弃；**多宿主 chaos 16-22**：主路径 100% 丢包 → `Path.Max.Retrans` 计错 `PathInactive` → 备选路径完整送达 + 重传块出现在备选出包 + flightsize 守恒、HB 失效与复活（nonce 逐次变化 → `PathInactive` → HB-ACK → `PathActive` + 计数清零 + 主路径恢复承载）、§5.2.4 Restart 多路径版（旧化身分片不进入新会话重组、无重复交付、路径表重建）、§8.4 OOTB 八类矩阵多宿主维度（VTag/T 位/块型 + 地址 TLV）、双地址同时建连（Item B + Action B 收敛、地址组合去重）、per-path 拥塞隔离（§7.2.3）、PMTU 降升（AMDCS=min、不重分片已入队分片、`MIN_PMTU=512`、伪造 ICMP 拒绝）；**43 项独立安全对抗测试**：CRC-32C 篡改、伪造/零 VTag、Cookie 篡改/过期/错密钥、100 伪造 INIT 抗 SYN Flood、未握手注入、错 VTag 伪造 ABORT 静默免疫、Table 12 未列组合静默丢弃、错误端口拦截、未来 SACK 防护、FORWARD_TSN 防误推、TSN 洪泛防 OOM、`a_rwnd` 饱和钳位、**§8.4 OOTB 矩阵（adv 33–40）**、HostName 参数 ABORT(cause 5)（adv 41）、**Item B 客户端态（adv 42–43）**、无效流 ERROR(cause 1)；**9 项 RFC 9260 符合性表驱动测试**：Table 12 七行组合逐行判定（t12 01）、Action A 重启重建 TCB + 拥塞初值复位（t12 02）、未列 X/M+Tie-Tag 静默丢弃（t12 03）、§9.2 SHUTDOWN-SENT 应答 DATA（sd 01）、SHUTDOWN-ACK-SENT 重发（sd 02）、Fast Recovery 全链路（fr 01）、§5.2.3 意外 INIT ACK 静默丢弃（a4）、§6.7 I 位（a14）、§3.2.1 Table 3 四类 action 位 + Unrecognized Parameter(8)（a15）；**32 项多宿主专项测试**：`path_test.mbt` 10 项（PathState 状态机：RTO/拥塞/错误计数/HB 退避）+ `multihoming_test.mbt` 6 项（mh1-6：地址 TLV 握手、UNCONFIRMED 不承载数据、SACK 跟随 DATA 源、回复路由、8.2/8.1 计错、HB 确定性调度）+ `multihoming_b3_test.mbt` 10 项（r1-r8 + ICMP 校验矩阵 + HB API：路由发送/快速重传原路径/T3 换址/SACK 按归属路径更新/flightsize 守恒/PMTU/set_primary/paths 快照）+ `multihoming_wbtest.mbt` 6 项（nonce 派生、TLV 拼接、路径表初始化白盒） |
+| **Layer 4：根门面与基准健壮性回归 + CI 门禁** | `moonsctp_test.mbt`、`moonsctp_wbtest.mbt`、`web_api/web_api_test.mbt`、`bench/bench_wbtest.mbt`、`.github/workflows/ci.yml` | **9** (`4 + 1 + 3 + 1`) | 根门面 API 与选项构造器黑盒/白盒回归（5 项）+ 基准套件正确性自检（1 项）；Linux & Windows MSVC 双平台 CI 强制 `moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d`、`moon test --target wasm/js/native -d`（全仓 **133/133** 零警告通过）及 `interop_wire.py` 跨语言对拍 |
 | **Layer 5：12 项跨后端性能基准** | `bench/bench_wbtest.mbt` | **12 benches** | 使用白盒 `@bench.T` 覆盖 Castagnoli CRC-32C（1KB/16KB）、HMAC Cookie `seal`/`open`、`Packet` 1KB 编解码、多 Chunk 捆绑、无状态 `process_stateless_init`、完整 4-Way 握手、1KB DATA+SACK、8KB 7 分片重组与 4 流 16 消息并发交付 |
 
 ### 1.2 三端性能基准实测记录（`moon bench`）
@@ -52,7 +52,7 @@ flowchart LR
 
 ## 2. 真实工程核验与防错实录
 
-以下 6 条记录均为本项目开发、线级对拍、混沌仿真与深度安全审计过程中的真实核验与修复细节：
+以下 8 条记录均为本项目开发、线级对拍、混沌仿真与深度安全审计过程中的真实核验与修复细节：
 
 ### 实录 1：RFC 9260 §6.8 小端 CRC-32C 字节序经独立按位 Python 参考实现双向锁死
 
@@ -96,6 +96,14 @@ flowchart LR
   3. **chaos 12（10 次连续 T3 超限不关闭）**：错误计数/阈值/SACK 清零路径均正确（场景 A 恰在第 10 次超时关闭），真正根因是测试时限算术假设「SACK 清零计数的同时 RTO 退避也复位到 RTO.Initial」——RFC 9260 §6.3.2 E2 规定 RTO 逐次翻倍且无任何复位规则。修复：按 640ms→10240ms 封顶的真实退避序列重排场景 B 的 deadline（1410/2690/5250/10370/20610 → 30850/41090/51330/61570 → 第 10 次于 71810 关闭），并加注释固化该语义。
   4. **chaos 14（零窗口探测 TSN 衔接）**：实现将探测目标固定为「首个未确认块」导致第 2..N 次探测反复重发 TSN 3003；按 §6.1 rule A 语义（探测是 rwnd=0 下对**新数据**的例外放行）改为探测沿未发送队列逐块步进（3003→3004→3005→3006），全部探测完毕后回退为 persist 式重探首个未确认块；探测仍不计入任何错误计数、T3 不被探测武装，窗口重开后 SACK cum 3006 一次确认全部探测块并立即恢复吞吐。
 - **收尾加固**：补齐两项此前无测试覆盖的声明能力——**§6.7 I 位**（窗口受限 flush 的末个 DATA 置 I=1 请求立即 SACK，前后块与恢复块均为 0）与 **§3.2.1 Table 3 四类 action 位分类**（`01` 停止+上报、`11` 跳过+继续+上报、`00` 停止、`10` 跳过，逐字节 verbatim 进入 INIT ACK "Unrecognized Parameter"(8) TLV；并将 INIT ACK 解码端补上 type 8 TLV 剥壳还原，保证 encode/decode 往返无损）；新增 **§5.2.3 意外 INIT ACK 静默丢弃**专项测试。回归固化：新增符合性表驱动测试 4 项（t12 01/02/03、fr 01）+ 关闭态 2 项（sd 01/02）+ a4/a14/a15 三项，全仓测试由 60 项增至 **88 项**（对抗 32 → **43**、混沌 8 → **15**、符合性 **9**），`moon fmt --check` / `moon info && git diff --exit-code -- '*.mbti'` 全绿，`.mbti` 增量严格限于阶段 A 声明范围（`Event` +3 变体、`Config` +3 字段、`handle_ootb`、Cookie v2 Tie-Tags 字段、`DataChunk.immediate`、INIT/INIT-ACK `has_hostname`/`unrecognized_params`）。
+
+### 实录 8：RFC 9260 多宿主阶段 B（0.5.0）——四步实现的全程实录与测试计数演进（88 → 104 → 116 → 126 → 133）
+
+- **B-1（`association/path.mbt` + `packet/chunks.mbt` 扩展，测试 88 → 104）**：落地 §14.3 Per Transport Address Data 纯函数路径状态机（§6.3.1 Jacobson/Karels RTO C1-C7/G1 整数运算、§7.2.1/§7.2.2 拥塞窗口与 partial_bytes_acked、§6.3.2/6.3.3 T3-rtx R1/E1-E4 钩子、§8.2/§8.3 错误计数与指数退避）与 §3.3.2.1.1/3.3.2.1.2/3.3.2.1.5 IPv4/IPv6/Supported Address Types TLV 编解码；`path_test.mbt` 10 项 + 编解码扩展使全仓测试 88 → **104**。
+- **B-2（`association/multihoming.mbt`，测试 104 → 116）**：地址集合并去重（§5.1.2 rules A-D）、§5.4 路径验证（64-bit HMAC nonce + 未决 FIFO + 确定性 FNV-1a 抖动 HB 引擎）、§6.4 回复路由（SACK 跟随 DATA 源地址）、§8.1/§8.2 双层错误台账（`Event::PathActive`/`PathInactive` 以小写 hex 地址为载荷）；`multihoming_test.mbt` mh1-6 6 项使 104 → **116**。
+- **B-3（`association/multihoming_send.mbt`，测试 116 → 126）**：路由发送引擎（§6.4.1 路径选择 + per-path cwnd/flightsize 门控）、快速重传原路径、T3 轮转换址 + flightsize 电荷迁移（usrsctp 风格 round-robin）、SACK 按块归属路径更新窗口、§7.3 PMTU/PMDCS/AMDCS（`MIN_PMTU=512`、PTB 只降不升、不重分片已入队分片）、§10 `handle_icmp_hint`（8 字节最小引用回退主路径、伪造引用静默丢弃、unreachable T=1-ABORT）、§11.1.6/11.1.9/11.1.10 ULP API；`multihoming_b3_test.mbt` r1-r8 + ICMP 校验矩阵 + HB API 共 10 项使 116 → **126**。
+- **B-4（`association/multihoming_chaos_test.mbt`，测试 126 → 133）**：7 项全链多宿主混沌测试（chaos 16-22）——① 主路径 100% 丢包：T3 换址经备选完整送达、HB 计错恰在第 6 次（超过 `Path.Max.Retrans=5`）触发 `PathInactive`、flightsize 电荷全程守恒（任意时刻总电荷 ∈ {0, 消息长度}）；② HB 失效复活：静默主路径出包恒为 HEARTBEAT 且 nonce 逐次变化、复活后 HB-ACK 命中 → `PathActive` + 计数/退避清零 + 主路径恢复承载新数据；③ §5.2.4 Restart 多路径版：Action A 后路径表按握手地址重建（2 路径 → 1 路径）、旧化身分片（旧 VTag 与旧 TSN 空间两种形态）均不进入新会话重组、双向恰一次交付、新 Initial TSN（5000）作废旧空间（1000）；④ §8.4 OOTB 八类矩阵多宿主维度：双地址 Config 下逐类断言出口字节（回显 VTag、T 位、块型）+ INIT ACK 携带双地址 TLV 维度 + 无来源状态（同报文两次响应字节级一致）；⑤ 双地址同时建连：Item B 原始参数应答 + M/0 Action B 收敛单关联 + 地址组合去重（from + 2 TLVs → 2 路径）+ 迟到 INIT ACK 按 §5.2.3 静默丢弃；⑥ per-path 拥塞隔离：仅路径 2 T3 超时 → 路径 1 的 cwnd(5856)/ssthresh(∞)/RTO/error 逐字节不动、电荷迁移后确认无跨路径恢复泄漏；⑦ PMTU 降升：PTB(1200) 仅降引用归属路径、AMDCS=min 驱动后续分片（实测首分片恰 1176）、已入队 1200 字节分片原样重传不重分片、更大提示不上调、PTB(100) 钳至 `MIN_PMTU=512`、错 VTag 伪造引用拒绝。
+- **门禁收尾**：全仓 133/133（Wasm）零失败；`moon fmt --check`、`moon info`（本步 `.mbti` 零漂移——B-4 仅新增黑盒测试）、`moon check` 无新增警告（既有 3 项警告为 0.4.0 已知非错误：`handle_icmp_hint` 形参名 `unreachable` 触发保留字提示 ×2 与 1 项既有 unused_error_type）。
 
 ---
 

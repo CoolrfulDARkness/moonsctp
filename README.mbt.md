@@ -4,13 +4,16 @@
 
 > **「零 C/FFI」的准确表述**：项目源码零 C/FFI 绑定（不含 FFI 声明、不链接任何第三方 C 库）；native 产物仅链接 MoonBit 工具链自带的标准 runtime（含 socket/iocp 等运行时源）。
 
-> MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（4 路切片查表）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
+> MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（4 路切片查表）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧 + RFC 9260 多宿主多路径管理与故障切换** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
+
+> **当前发布版本：`v0.5.0`（RFC 9260 多宿主阶段 B 收官）**——新增双地址路径表、§5.4 路径验证、§6.4.1 故障切换、per-path 拥塞/PMTU 与 §10 ICMP 提示 API，全仓测试 133 项。
 
 - **在线零安装交互实验室（GitHub Pages）**：<https://coolrfuldarkness.github.io/moonsctp/>
   - 实时在浏览器本地运行编译自纯 MoonBit 的 `web_api` 状态机：调节丢包率与乱序开关对比 **4-Stream SCTP vs 单流 HOL 阻塞**、实测 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**、一键演练 **5 类红队安全攻防 + 基线对照（6 模式全量）与线级报文 Hex 检视**。
 - **安装使用（mooncakes.io）**：
   ```bash
-  moon add CoolrfulDARkness/moonsctp
+  moon add CoolrfulDARkness/moonsctp        # 最新版（当前 v0.5.0）
+  moon add CoolrfulDARkness/moonsctp@0.5.0  # 显式固定版本
   ```
 
 ---
@@ -26,6 +29,12 @@
   - 三要素完备的 `SACK` 上报（Cumulative TSN + Gap Ack Blocks + Duplicate TSNs，含 64 项工程上限截断保护）、3-dup 快速重传、Jacobson/Karels RTO 指数退避、Slow Start / Congestion Avoidance 拥塞控制；
   - 支持 `Reliable`、`MaxRetransmits(n)`、`TimedMs(ms)` 三种可靠性策略，超限自动放弃分片并发送 `FORWARD_TSN` 即时解锁接收端。
 - **RFC 9260 核心符合性（0.4.0 阶段 A，单路径）**：§5.2.4 Table 12 全判定（Action A 重启重建 TCB + `Event::Restart` / B 同时建连 / C 迟到 Cookie / D 合法重发，未列组合静默丢弃）、§5.2.1 Item B、§5.2.2 Tie-Tags（76B v2 Cookie）、§5.2.3、§5.2.6 Stale Cookie ERROR、§8.4 无状态 `handle_ootb` 矩阵、§9.2 关闭补全 + T5-shutdown-guard、§16 失败上限（`Max.Init.Retransmits=8` / `Association.Max.Retrans=10` / `RTO.Min=1s`）、§6.1 零窗口探测 + Max.Burst=4、§7.2.4 Fast Recovery、§6.7 I 位、§3.3.10.1 无效流 ERROR(cause 1)、§3.2.1/§3.2.2 Unrecognized Parameter(8)。
+- **RFC 9260 多宿主与路径管理（0.5.0 阶段 B）**：
+  - **双地址协商与路径表**（§3.3.2.1.1/.2/.5、§5.1.2）：INIT/INIT ACK 携带 IPv4/IPv6 地址 TLV，对端地址集合并去重（源地址领先、`MAX_PATHS` 截断），`Config::local_addresses` 非空即进入多宿主模式（空数组保持 v0.4.0 单路径字节级兼容）；
+  - **路径验证与心跳引擎**（§5.4、§8.3）：64-bit HMAC-SHA256 nonce 恒定时间校验、逐路径 HB.interval 周期探测 + 确定性抖动 + 指数退避、`Event::PathActive`/`PathInactive` 路径状态事件；
+  - **路由发送与故障切换**（§6.4、§6.4.1）：新数据走主路径、主路径失效自动切换 ACTIVE 备选、快速重传保持原路径、T3 重传在备选间轮转换址且 flightsize 电荷随块迁移；宿主侧 `handle_packet_from(raw, now, from)` + `poll_outbound_routed()` 逐包路由；
+  - **per-path 拥塞控制与 PMTU**（§7.2、§7.3）：逐路径独立 cwnd/ssthresh/RTO/flightsize（SACK 按块归属路径更新、T3 故障折叠逐路径隔离）、AMDCS = min(PMDCS) 驱动分片、ICMP Packet Too Big 降级（`MIN_PMTU=512` 下限、不重分片已入队分片）与 §10 `handle_icmp_hint`（伪造嵌入包拒绝、unreachable T=1-ABORT）；
+  - **ULP 路径控制 API**（§11.1.6/11.1.9/11.1.10/§14.3）：`set_primary` / `change_heartbeat` / `request_heartbeat` / `paths()` 快照 / `path_at` / `path_count` / `primary_path_index` / `matches_tcb`；§5.2.4 Restart 与 §8.4 OOTB 均具备多宿主维度（重启后路径表按握手地址重建；同时建连 Action B 收敛双地址对）。
 
 ---
 
@@ -53,7 +62,7 @@ moon run cmd/main
 4. **15% 丢包 + 乱序 + 重复包混沌仿真**（20/20 多分片无损收敛）与 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**；
 5. 实时安全对抗演练：单比特 CRC-32C 篡改拦截、单比特 HMAC Cookie 篡改拦截、错 VTag 伪造 `ABORT` 静默免疫。
 
-### 3. 运行全量三端测试（88 项，0 警告）
+### 3. 运行全量三端测试（133 项，0 警告）
 ```bash
 moon test --target wasm -d
 moon test --target js -d
@@ -108,7 +117,6 @@ for pkt in client.poll_outbound() {
 
 ### 明确非目标（Non-Goals）
 - **传输加密与身份认证（DTLS / RFC 4895 SCTP-AUTH）**：遵循 WebRTC DataChannel 分层模型，机密性与端点身份认证应由外层 DTLS/TLS 通道承载，本库不实现对称加密或证书体系；`cookie_secret` 应由宿主应用使用密码学安全随机源生成并定期轮换。
-- **多宿主（Multi-Homing）与路径切换**：核心状态机假定单逻辑传输通道（单五元组），未实现多 IP TLV 协商与主备路径切换（本期范围外，已列入 `docs/ROADMAP.md` `v1.0.0+` 后续阶段，详见 `docs/ARCHITECTURE.md` §2.2）。
 - **动态流重置（RFC 6525）与系统 Socket FFI**：流数在握手阶段协商固定；核心库坚持纯 Sans-I/O、零 OS 套接字/线程 FFI，网络 I/O 与时钟由宿主驱动。
 
 ---
@@ -143,7 +151,7 @@ moonsctp/
 ├── crc32c/              # 4 路切片查表 Castagnoli CRC-32C (RFC 9260 §6.8 / Appendix A)
 ├── cookie/              # 纯 MoonBit HMAC-SHA256 无状态抗 SYN Flood 状态 Cookie
 ├── packet/              # 12B 公共头 + 全部 14 类 RFC 9260/3758 Chunk + RFC 1982 序列算术
-├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 15 大混沌网络仿真 + 43 项安全对抗测试 + 9 项 RFC 9260 符合性表驱动测试
+├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 22 大混沌网络仿真（含 7 项多宿主全链 chaos）+ 43 项安全对抗测试 + 9 项 RFC 9260 符合性表驱动测试 + 32 项多宿主专项测试
 ├── web_api/             # 面向浏览器/JS ESM 的纯 MoonBit 实验室导出包 (HOL / PR-SCTP / 红队演练)
 ├── cmd/main/            # 5 阶段一键可运行实景演示 CLI
 ├── bench/               # 12 项三端性能基准套件 (moon bench)
@@ -191,7 +199,7 @@ moonsctp/
 - **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
 - **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
   1. **RFC 官方向量对拍**：RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`0xE3069283`、`0x46DD794E` 等；CRC-32C 算法见 RFC 9260 §6.8 / Appendix A）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
-  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **88/88** 通过，0 警告。
+  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **133/133** 通过，0 警告。
   3. **跨语言独立对拍**：零依赖 `python harness/interop_wire.py` 用 Python 标准库独立实现无表按位 CRC-32C 与 RFC 9260 解包器，双向 **10/10 PASSED**，并对规范重编码做逐字节校验。
   4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。
 - **责任归属**：所有合入改动均经维护者审阅 diff 并通过上述门禁后才进入 `main`；AI 生成的内容不构成任何安全或正确性承诺，最终以测试与对拍结果为准。
