@@ -20,7 +20,7 @@ pub struct Association {
   priv mut peer_forward_tsn : Bool
   priv mut send_q : SendQueue?
   priv mut recv_t : RecvTracker?
-  priv outbound : Array[Bytes]
+  priv outbound : Array[(Bytes, Bytes)]
   priv consumed_cookies : Array[Bytes]
   priv mut saved_cookie : Bytes?
   priv mut ctrl_rto_ms : UInt64
@@ -40,6 +40,25 @@ pub struct Association {
   priv mut retransmissions : Int32
   priv mut forward_tsn_sent : Int32
   priv mut messages_delivered : Int32
+  // Phase-B step 2 multi-homing state (RFC 9260 §5.1.2/§5.4/§6.4/§8.1-8.3).
+  // `paths` holds one PathState per peer destination transport address; the
+  // token is the peer address bytes (multi-homing) or b"" (single-path
+  // degenerate mode, where the table stays empty and the engine is inert).
+  priv paths : Array[PathState]
+  priv mut primary_path_idx : Int32
+  // RFC 9260 §6.4: source address of the last received DATA chunk; SACK
+  // replies follow the DATA source.
+  priv mut last_data_src : Bytes
+  // RFC 9260 §8.1 association-wide error ledger (HB-driven; cleared by any
+  // valid SACK / HEARTBEAT ACK).
+  priv mut assoc_error_count : Int32
+  // §5.4 HEARTBEAT verification nonce counter + outstanding (token, nonce)
+  // pairs awaited in HEARTBEAT ACKs.
+  priv mut hb_counter : UInt64
+  priv mut hb_outstanding : Array[(Bytes, Bytes)]
+  // Server side: peer addresses advertised by the remembered INIT (§5.1.2
+  // rules C/D), consumed when the COOKIE ECHO builds the path table.
+  priv mut pending_peer_addrs : Array[Bytes]
 }
 
 ///|
@@ -159,6 +178,13 @@ fn assoc_build(cfg : Config, is_server : Bool) -> Association raise AssocError {
     retransmissions: 0,
     forward_tsn_sent: 0,
     messages_delivered: 0,
+    paths: [],
+    primary_path_idx: -1,
+    last_data_src: b"",
+    assoc_error_count: 0,
+    hb_counter: 1UL,
+    hb_outstanding: [],
+    pending_peer_addrs: [],
   }
 }
 
@@ -267,19 +293,48 @@ fn Association::encode_and_queue(
   vtag : UInt32,
   chunks : Array[@packet.Chunk],
 ) -> Unit raise AssocError {
+  self.encode_and_queue_to(self.primary_token(), vtag, chunks)
+}
+
+///|
+/// Encodes and queues `chunks` bound to the destination path token `to`
+/// (RFC 9260 §6.4 reply routing; the Sans-I/O host reads the tokens back
+/// via `poll_outbound_routed`). In multi-homing mode a lone INIT / INIT ACK
+/// chunk is augmented with the local address TLVs (§5.1.2 rule A).
+fn Association::encode_and_queue_to(
+  self : Association,
+  to : Bytes,
+  vtag : UInt32,
+  chunks : Array[@packet.Chunk],
+) -> Unit raise AssocError {
   let bytes = encode_packet_checked({
     src_port: self.cfg.local_port,
     dst_port: self.cfg.remote_port,
     verification_tag: vtag,
     chunks,
   })
-  self.outbound.push(bytes)
+  let routed = if self.multihomed() {
+    append_address_tlvs(bytes, self.cfg.local_addresses)
+  } else {
+    bytes
+  }
+  self.outbound.push((routed, to))
   self.packets_sent = self.packets_sent + 1
 }
 
 ///|
 fn Association::encode_and_queue_infallible(
   self : Association,
+  vtag : UInt32,
+  chunks : Array[@packet.Chunk],
+) -> Unit {
+  self.encode_and_queue_infallible_to(self.primary_token(), vtag, chunks)
+}
+
+///|
+fn Association::encode_and_queue_infallible_to(
+  self : Association,
+  to : Bytes,
   vtag : UInt32,
   chunks : Array[@packet.Chunk],
 ) -> Unit {
@@ -295,7 +350,12 @@ fn Association::encode_and_queue_infallible(
   }
   match encoded {
     Some(bytes) => {
-      self.outbound.push(bytes)
+      let routed = if self.multihomed() {
+        append_address_tlvs(bytes, self.cfg.local_addresses)
+      } else {
+        bytes
+      }
+      self.outbound.push((routed, to))
       self.packets_sent = self.packets_sent + 1
     }
     None => ()
@@ -388,7 +448,7 @@ pub fn Association::process_stateless_init(
   // RFC 9260 §5.2.2: for a normal association INIT (CLOSED state, no TCB)
   // the Tie-Tags MUST be 0 ("no previous TCB existed").
   let state_cookie = @cookie.seal_cookie(cfg.cookie_secret, cookie_payload)
-  encode_packet_checked({
+  let ack_bytes = encode_packet_checked({
     src_port: cfg.local_port,
     dst_port: pkt.src_port,
     verification_tag: init.initiate_tag,
@@ -406,6 +466,9 @@ pub fn Association::process_stateless_init(
       }),
     ],
   })
+  // RFC 9260 §5.1.2 rule A: a multi-homed responder lists its local
+  // transport addresses as IPv4/IPv6 TLVs in the INIT ACK.
+  append_address_tlvs(ack_bytes, cfg.local_addresses)
 }
 
 ///|
@@ -419,6 +482,7 @@ fn Association::respond_init_item_b(
   self : Association,
   init : @packet.InitChunk,
   now_ms : UInt64,
+  from : Bytes,
 ) -> Unit raise AssocError {
   if init.a_rwnd < 1500U {
     return
@@ -449,7 +513,7 @@ fn Association::respond_init_item_b(
     },
   }
   let state_cookie = @cookie.seal_cookie(self.cookie_key(), cookie_payload)
-  self.encode_and_queue(init.initiate_tag, [
+  self.encode_and_queue_to(from, init.initiate_tag, [
     @packet.Chunk::InitAck({
       initiate_tag: self.local_vtag,
       a_rwnd: self.cfg.a_rwnd,
@@ -473,6 +537,7 @@ fn Association::respond_init_tcb_exists(
   self : Association,
   init : @packet.InitChunk,
   now_ms : UInt64,
+  from : Bytes,
 ) -> Unit raise AssocError {
   if init.a_rwnd < 1500U {
     return
@@ -495,7 +560,7 @@ fn Association::respond_init_tcb_exists(
     peer_tie_tag: self.peer_tie_tag,
   }
   let state_cookie = @cookie.seal_cookie(self.cookie_key(), cookie_payload)
-  self.encode_and_queue(init.initiate_tag, [
+  self.encode_and_queue_to(from, init.initiate_tag, [
     @packet.Chunk::InitAck({
       initiate_tag: new_tag,
       a_rwnd: self.cfg.a_rwnd,
@@ -523,7 +588,12 @@ pub fn Association::connect(
   if self.assoc_state != Closed {
     raise InvalidState("connect() requires Closed state")
   }
-  let init_bytes = encode_packet_checked(self.make_init_packet())
+  // RFC 9260 §5.1.2 rule A: a multi-homing initiator advertises its local
+  // transport addresses as IPv4/IPv6 TLVs in the INIT.
+  let init_bytes = append_address_tlvs(
+    encode_packet_checked(self.make_init_packet()),
+    self.cfg.local_addresses,
+  )
   self.assoc_state = CookieWait
   self.ctrl_rto_ms = self.cfg.rto_initial_ms
   self.t1_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
@@ -578,6 +648,7 @@ fn Association::handle_cookie_echo_tcb(
   pkt_vtag : UInt32,
   cookie_bytes : Bytes,
   now_ms : UInt64,
+  from : Bytes,
   events : Array[Event],
 ) -> Unit raise AssocError {
   // Steps 1-2 (§5.1.5): constant-time MAC + format authentication.
@@ -612,7 +683,7 @@ fn Association::handle_cookie_echo_tcb(
         } else {
           pkt_vtag
         }
-        self.encode_and_queue_infallible(reply_vtag, [
+        self.encode_and_queue_infallible_to(from, reply_vtag, [
           @packet.Chunk::Error([{ code: 3U, info: stale_cookie_cause_info(), }]),
         ])
         return
@@ -656,7 +727,9 @@ fn Association::handle_cookie_echo_tcb(
           self.t1_retransmits = 0
           events.push(Event::Connected)
         }
-        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+        self.encode_and_queue_to(from, self.peer_vtag, [
+          @packet.Chunk::CookieAck,
+        ])
       } else if ties_absent {
         // Table 12 row 4 (`X/M/0/0`) — Action C: the local endpoint's own
         // cookie arrived late. Discard silently; keep state and timers.
@@ -708,7 +781,14 @@ fn Association::handle_cookie_echo_tcb(
         self.t1_deadline_ms = None
         self.t1_retransmits = 0
         self.saved_cookie = None
-        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+        // §5.1.2: on a collision the embryonic peer address set starts from
+        // the COOKIE ECHO source when the association is multi-homed.
+        if self.multihomed() && self.paths.length() == 0 {
+          self.init_path_table(from, [], now_ms)
+        }
+        self.encode_and_queue_to(from, self.peer_vtag, [
+          @packet.Chunk::CookieAck,
+        ])
         match self.assoc_state {
           CookieWait | CookieEchoed => {
             self.assoc_state = Established
@@ -768,9 +848,16 @@ fn Association::handle_cookie_echo_tcb(
         self.t5_deadline_ms = None
         self.t1_retransmits = 0
         self.t2_retransmits = 0
+        // §5.2.4 Action A restart: the peer transport address set is rebuilt
+        // from the COOKIE ECHO source (the restart handshake address).
+        if self.multihomed() {
+          self.init_path_table(from, [], now_ms)
+        }
         events.push(Event::Restart)
         self.assoc_state = Established
-        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+        self.encode_and_queue_to(from, self.peer_vtag, [
+          @packet.Chunk::CookieAck,
+        ])
       } else {
         // Combination not listed in Table 12 → silently discarded.
         return
@@ -782,6 +869,12 @@ fn Association::handle_cookie_echo_tcb(
 fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
   match self.send_q {
     Some(sq) => {
+      // RFC 9260 §5.4: user data only targets CONFIRMED paths. While the
+      // primary path is UNCONFIRMED/INACTIVE, data emission is suppressed
+      // (the §6.4.1 failover routing is phase-B step 3).
+      if !self.data_path_allowed() {
+        return
+      }
       let batch = sq.collect_outbound(now_ms)
       self.retransmissions = self.retransmissions + batch.retransmitted
       let n = batch.chunks.length()
@@ -891,6 +984,8 @@ fn Association::terminate(
     self.send_q = None
     self.recv_t = None
   }
+  // §8.3: no further heartbeat exchanges on a dead association.
+  self.hb_outstanding = []
   events.push(Event::Aborted(reason))
 }
 
@@ -901,6 +996,23 @@ pub fn Association::handle_packet(
   self : Association,
   raw : BytesView,
   now_ms : UInt64,
+) -> Array[Event] raise AssocError {
+  // Legacy entry point: the source transport address is assumed to be the
+  // primary path (RFC 9260 §6.4 from-dimension; the multi-homing-aware
+  // entry point is `handle_packet_from`).
+  self.handle_packet_from(raw, now_ms, self.primary_token())
+}
+
+///|
+/// From-aware packet processing core (RFC 9260 §6.4): `from` is the peer
+/// transport address the host demuxed the packet from — reply chunks are
+/// routed back to this path and previously unseen addresses join the path
+/// table as UNCONFIRMED (§5.4).
+fn Association::handle_packet_ex(
+  self : Association,
+  raw : BytesView,
+  now_ms : UInt64,
+  from : Bytes,
 ) -> Array[Event] raise AssocError {
   let pkt = decode_verified_packet(raw)
   if pkt.chunks.length() == 0 {
@@ -931,7 +1043,7 @@ pub fn Association::handle_packet(
       }
       // §3.3.2.1.4: deprecated Host Name Address parameter → ABORT.
       if init.has_hostname {
-        self.encode_and_queue_infallible(init.initiate_tag, [
+        self.encode_and_queue_infallible_to(from, init.initiate_tag, [
           @packet.Chunk::Abort(false, [{ code: 5U, info: hostname_tlv_info(), }]),
         ])
         return events
@@ -951,24 +1063,30 @@ pub fn Association::handle_packet(
         CookieWait | CookieEchoed => {
           // §5.2.1 (Item B): respond with original parameters; the state and
           // the T1-init timer MUST NOT change.
-          self.respond_init_item_b(init, now_ms)
+          self.respond_init_item_b(init, now_ms, from)
           return events
         }
         Closed => {
-          // Stateless response without mutating association state.
+          // Stateless response without mutating association state. The peer
+          // address set the INIT advertises (§5.1.2 rules C/D) is remembered
+          // so the COOKIE ECHO can build the multi-homing path table.
+          if self.multihomed() {
+            let tlvs = init_address_params(raw, @packet.CHUNK_INIT)
+            self.pending_peer_addrs = merge_peer_addrs(from, tlvs)
+          }
           let ack_bytes = Association::process_stateless_init(
             self.cfg,
             raw,
             now_ms,
           )
-          self.outbound.push(ack_bytes)
+          self.outbound.push((ack_bytes, from))
           self.packets_sent = self.packets_sent + 1
           return events
         }
         _ => {
           // §5.2.2: unexpected INIT while a TCB exists — INIT ACK with a new
           // Initiate Tag and the current Tie-Tags; TCB unchanged.
-          self.respond_init_tcb_exists(init, now_ms)
+          self.respond_init_tcb_exists(init, now_ms, from)
           return events
         }
       }
@@ -1031,6 +1149,21 @@ pub fn Association::handle_packet(
       }
   }
 
+  // RFC 9260 §5.4/§6.4: packets arriving from a peer transport address that
+  // is not yet a tracked destination add an UNCONFIRMED path (verified by a
+  // HEARTBEAT exchange before any user data may target it). The source
+  // dimension is inert in single-path mode.
+  if self.multihomed() {
+    match self.assoc_state {
+      Established
+      | ShutdownPending
+      | ShutdownSent
+      | ShutdownReceived
+      | ShutdownAckSent => self.learn_path(from, now_ms)
+      _ => ()
+    }
+  }
+
   for i = 0; i < pkt.chunks.length(); i = i + 1 {
     match pkt.chunks[i] {
       @packet.Chunk::Init(_) =>
@@ -1090,6 +1223,13 @@ pub fn Association::handle_packet(
             ),
           )
           self.saved_cookie = Some(ack.state_cookie)
+          // §5.1.2 rules A/C/D: the peer transport-address set = the INIT ACK
+          // address TLVs merged with the packet source address; the source
+          // (handshake) address becomes the CONFIRMED primary path.
+          if self.multihomed() {
+            let tlvs = init_address_params(raw, @packet.CHUNK_INIT_ACK)
+            self.init_path_table(from, tlvs, now_ms)
+          }
           self.encode_and_queue(self.peer_vtag, [
             @packet.Chunk::CookieEcho(ack.state_cookie),
           ])
@@ -1109,6 +1249,7 @@ pub fn Association::handle_packet(
             pkt.verification_tag,
             cookie_bytes,
             now_ms,
+            from,
             events,
           )
         } else {
@@ -1167,7 +1308,16 @@ pub fn Association::handle_packet(
               self.cfg.a_rwnd,
             ),
           )
-          self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+          // §5.1.2 rules A/C/D: the peer transport-address set = the INIT
+          // address TLVs remembered during stateless processing merged with
+          // the COOKIE ECHO source address (the CONFIRMED handshake path).
+          if self.multihomed() {
+            self.init_path_table(from, self.pending_peer_addrs, now_ms)
+          }
+          self.pending_peer_addrs = []
+          self.encode_and_queue_to(from, self.peer_vtag, [
+            @packet.Chunk::CookieAck,
+          ])
           self.assoc_state = Established
           events.push(Event::Connected)
         }
@@ -1206,6 +1356,8 @@ pub fn Association::handle_packet(
         if !can_recv_data {
           raise SecurityViolation("DATA chunk rejected before Established")
         }
+        // RFC 9260 §6.4: remember the DATA source; SACK replies follow it.
+        self.last_data_src = from
         // RFC 9260 §6.7 (I-bit): an I=1 DATA chunk requests an immediate
         // SACK. This implementation acknowledges every DATA chunk
         // immediately (need_sack below), which already satisfies the I-bit
@@ -1246,6 +1398,16 @@ pub fn Association::handle_packet(
           Some(sq) => sq.on_sack(sack, now_ms)
           None => ()
         }
+        // RFC 9260 §8.1: any valid SACK clears the association error ledger.
+        self.assoc_error_count = 0
+        if self.multihomed() {
+          match self.find_path_idx(from) {
+            // §8.2: the acknowledged path's error counter is cleared (in this
+            // step all user data targets the primary path).
+            Some(i) => self.paths[i].error_count = 0
+            None => ()
+          }
+        }
       }
       @packet.Chunk::ForwardTsn(ft) => {
         let can_recv_ft = match self.assoc_state {
@@ -1271,7 +1433,9 @@ pub fn Association::handle_packet(
         if self.assoc_state == Closed || self.peer_vtag == 0U {
           raise SecurityViolation("HEARTBEAT rejected before handshake")
         }
-        self.encode_and_queue(self.peer_vtag, [
+        // RFC 9260 §6.4 / §3.3.6: a HEARTBEAT ACK is always returned to the
+        // source transport address of the packet carrying the HEARTBEAT.
+        self.encode_and_queue_to(from, self.peer_vtag, [
           @packet.Chunk::HeartbeatAck(info),
         ])
       }
@@ -1280,6 +1444,7 @@ pub fn Association::handle_packet(
           raise SecurityViolation("HEARTBEAT_ACK rejected before handshake")
         }
         events.push(Event::HeartbeatAcked(info))
+        self.on_heartbeat_ack(info, now_ms, events)
       }
       @packet.Chunk::Shutdown(peer_cum_tsn) =>
         match self.assoc_state {
@@ -1380,6 +1545,24 @@ pub fn Association::handle_packet(
   if need_sack {
     match self.recv_t {
       Some(rt) => {
+        // RFC 9260 §6.4: the SACK goes to the source address of the packet
+        // containing the acknowledged DATA chunks (last_data_src). A source
+        // whose path is still UNCONFIRMED may not receive it (§5.4) — the
+        // primary path is used instead until §6.4.1 failover lands in step 3.
+        let mut sack_to = if self.last_data_src.length() > 0 {
+          self.last_data_src
+        } else {
+          from
+        }
+        if self.multihomed() {
+          match self.find_path_idx(sack_to) {
+            Some(i) =>
+              if self.paths[i].state is Unconfirmed {
+                sack_to = self.primary_token()
+              }
+            None => ()
+          }
+        }
         let sack = rt.build_sack()
         if self.assoc_state == ShutdownSent {
           // RFC 9260 §9.2: while SHUTDOWN-SENT, respond to each received
@@ -1393,15 +1576,17 @@ pub fn Association::handle_packet(
             chunks.push(@packet.Chunk::Error(stream_errors))
           }
           chunks.push(@packet.Chunk::Sack(sack))
-          self.encode_and_queue(self.peer_vtag, chunks)
+          self.encode_and_queue_to(sack_to, self.peer_vtag, chunks)
           self.t2_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
         } else if stream_errors.length() > 0 {
-          self.encode_and_queue(self.peer_vtag, [
+          self.encode_and_queue_to(sack_to, self.peer_vtag, [
             @packet.Chunk::Error(stream_errors),
             @packet.Chunk::Sack(sack),
           ])
         } else {
-          self.encode_and_queue(self.peer_vtag, [@packet.Chunk::Sack(sack)])
+          self.encode_and_queue_to(sack_to, self.peer_vtag, [
+            @packet.Chunk::Sack(sack),
+          ])
         }
       }
       None => ()
@@ -1578,6 +1763,11 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
         None => ()
       }
     Established | ShutdownPending | ShutdownReceived => {
+      // RFC 9260 §8.3 heartbeat engine + §8.1 association failure detection
+      // (multi-homing mode only; single-path is inert).
+      if self.hb_engine(now_ms, events) {
+        return events
+      }
       match self.send_q {
         Some(sq) => {
           sq.check_timed_abandonments(now_ms)
@@ -1585,6 +1775,18 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
             Some(deadline) =>
               if now_ms >= deadline {
                 sq.on_t3_timeout(now_ms)
+                // RFC 9260 §8.2: a T3 expiry on the primary path charges the
+                // per-path error counter (INACTIVE at Path.Max.Retrans).
+                if self.multihomed() {
+                  match self.primary_path() {
+                    Some(p) => {
+                      let was = p.state
+                      p.on_t3_timeout(now_ms)
+                      note_path_transition(p, was, events)
+                    }
+                    None => ()
+                  }
+                }
                 // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive T3
                 // timeouts without peer response destroy the TCB. Any SACK
                 // from the peer clears the counter (chaos 12).
@@ -1668,11 +1870,12 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
 }
 
 ///|
-/// Drains and returns all pending outbound wire SCTP packets.
+/// Drains and returns all pending outbound wire SCTP packets. Multi-homing
+/// routing metadata is dropped; `poll_outbound_routed` returns it.
 pub fn Association::poll_outbound(self : Association) -> Array[Bytes] {
   let out : Array[Bytes] = Array(capacity=self.outbound.length())
   for i = 0; i < self.outbound.length(); i = i + 1 {
-    out.push(self.outbound[i])
+    out.push(self.outbound[i].0)
   }
   self.outbound.clear()
   out

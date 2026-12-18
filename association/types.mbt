@@ -39,6 +39,21 @@ pub const DEFAULT_RTO_MAX_MS : UInt64 = 60000UL
 pub const DEFAULT_MAX_MESSAGE_SIZE : Int32 = 65536
 
 ///|
+/// Default HB.interval (RFC 9260 §8.3 / §16: 30000 ms) used by the
+/// per-path heartbeat engine.
+pub const DEFAULT_HB_INTERVAL_MS : UInt64 = 30000UL
+
+///|
+/// Default Path.Max.Retrans (RFC 9260 §8.2 / §16: 5 attempts) — the per-path
+/// error threshold that marks a destination transport address INACTIVE.
+pub const DEFAULT_PATH_MAX_RETRANSMITS : Int32 = 5
+
+///|
+/// Maximum number of peer destination paths an association tracks
+/// (anti-OOM bound on learned transport addresses).
+const MAX_PATHS : Int32 = 16
+
+///|
 /// RFC 9260 Section 4 SCTP association states.
 #derive(Debug, Eq)
 pub(all) enum AssocState {
@@ -108,6 +123,12 @@ pub(all) struct DeliveredMessage {
 /// plus the reserved `PathActive(String)` / `PathInactive(String)` variants
 /// reserved for the phase-B multi-homing work (they are never emitted in
 /// phase A). Exhaustive matches must handle them.
+///
+/// Phase-B step 2 activates the path events: the `String` payload is the
+/// lowercase hex label of the affected peer transport address (the path
+/// token). They are only emitted in multi-homing mode (`Config::
+/// local_addresses` non-empty); the single-path degenerate mode never
+/// produces them, keeping v0.4.0 behavior intact.
 #derive(Debug, Eq)
 pub(all) enum Event {
   Connected
@@ -119,6 +140,17 @@ pub(all) enum Event {
   Restart
   PathActive(String)
   PathInactive(String)
+}
+
+///|
+/// One outbound SCTP packet with its destination path token (RFC 9260 §6.4
+/// multi-homing routing metadata, read via `Association::
+/// poll_outbound_routed`). The empty token denotes the implicit single-path
+/// destination that v0.4.0 packets carried.
+#derive(Debug, Eq)
+pub(all) struct RoutedPacket {
+  to : Bytes
+  raw : Bytes
 }
 
 ///|
@@ -142,6 +174,15 @@ pub suberror AssocError {
 /// and `rto_min_ms` (RTO.Min, default raised from 200 ms to the §16
 /// recommended 1000 ms). Exhaustive struct construction must provide them;
 /// struct-update syntax (`..cfg`) is unaffected.
+///
+/// Phase-B step 2 multi-homing additions (RFC 9260 §5.1.2/§5.4/§6.4/§8.1-8.3),
+/// all with defaults so v0.4.0 construction sites compile unchanged:
+/// - `local_addresses`: raw local transport-address octets (4 = IPv4,
+///   16 = IPv6) advertised in INIT / INIT ACK address TLVs. An empty array
+///   selects the single-path degenerate mode in which every association
+///   behavior is identical to v0.4.0.
+/// - `hb_interval_ms`: HB.interval (§8.3) for the per-path heartbeat engine.
+/// - `path_max_retrans`: Path.Max.Retrans (§8.2) per-path error threshold.
 #derive(Debug, Eq)
 pub(all) struct Config {
   local_port : UInt32
@@ -160,6 +201,9 @@ pub(all) struct Config {
   max_init_retransmits : Int32
   assoc_max_retransmits : Int32
   max_message_size : Int32
+  local_addresses : Array[Bytes]
+  hb_interval_ms : UInt64
+  path_max_retrans : Int32
 }
 
 ///|
@@ -189,6 +233,9 @@ pub fn Config::default_client(
     max_init_retransmits: DEFAULT_MAX_INIT_RETRANSMITS,
     assoc_max_retransmits: DEFAULT_ASSOC_MAX_RETRANSMITS,
     max_message_size: DEFAULT_MAX_MESSAGE_SIZE,
+    local_addresses: [],
+    hb_interval_ms: DEFAULT_HB_INTERVAL_MS,
+    path_max_retrans: DEFAULT_PATH_MAX_RETRANSMITS,
   }
 }
 
@@ -220,6 +267,9 @@ pub fn Config::default_server(
     max_init_retransmits: DEFAULT_MAX_INIT_RETRANSMITS,
     assoc_max_retransmits: DEFAULT_ASSOC_MAX_RETRANSMITS,
     max_message_size: DEFAULT_MAX_MESSAGE_SIZE,
+    local_addresses: [],
+    hb_interval_ms: DEFAULT_HB_INTERVAL_MS,
+    path_max_retrans: DEFAULT_PATH_MAX_RETRANSMITS,
   }
 }
 
@@ -274,6 +324,20 @@ fn validate_config(cfg : Config, is_server : Bool) -> Unit raise AssocError {
   }
   if cfg.assoc_max_retransmits < 1 {
     raise InvalidConfig("assoc_max_retransmits must be >= 1")
+  }
+  if cfg.hb_interval_ms == 0UL {
+    raise InvalidConfig("hb_interval_ms must be > 0")
+  }
+  if cfg.path_max_retrans < 1 {
+    raise InvalidConfig("path_max_retrans must be >= 1")
+  }
+  for i = 0; i < cfg.local_addresses.length(); i = i + 1 {
+    let n = cfg.local_addresses[i].length()
+    if n != 4 && n != 16 {
+      raise InvalidConfig(
+        "local_addresses entries must be 4 (IPv4) or 16 (IPv6) bytes",
+      )
+    }
   }
   if is_server {
     if cfg.cookie_secret.length() == 0 {

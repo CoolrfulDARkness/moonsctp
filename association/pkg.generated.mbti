@@ -12,6 +12,8 @@ pub const DEFAULT_A_RWND : UInt32 = 65536
 
 pub const DEFAULT_COOKIE_LIFETIME_MS : UInt64 = 60000
 
+pub const DEFAULT_HB_INTERVAL_MS : UInt64 = 30000
+
 pub const DEFAULT_MAX_BURST : Int32 = 4
 
 pub const DEFAULT_MAX_INIT_RETRANSMITS : Int32 = 8
@@ -19,6 +21,8 @@ pub const DEFAULT_MAX_INIT_RETRANSMITS : Int32 = 8
 pub const DEFAULT_MAX_MESSAGE_SIZE : Int32 = 65536
 
 pub const DEFAULT_MAX_PAYLOAD_SIZE : Int32 = 1200
+
+pub const DEFAULT_PATH_MAX_RETRANSMITS : Int32 = 5
 
 pub const DEFAULT_RTO_INITIAL_MS : UInt64 = 1000
 
@@ -71,9 +75,15 @@ pub struct Association {
 pub fn Association::abort(Self, Bytes) -> Unit
 pub fn Association::connect(Self, UInt64) -> Array[Bytes] raise AssocError
 pub fn Association::handle_packet(Self, BytesView, UInt64) -> Array[Event] raise AssocError
+pub fn Association::handle_packet_from(Self, BytesView, UInt64, Bytes) -> Array[Event] raise AssocError
+pub fn Association::matches_tcb(Self, Bytes) -> Bool
 pub fn Association::new_client(Config) -> Self raise AssocError
 pub fn Association::new_server(Config) -> Self raise AssocError
+pub fn Association::path_at(Self, Int32) -> PathState?
+pub fn Association::path_count(Self) -> Int32
 pub fn Association::poll_outbound(Self) -> Array[Bytes]
+pub fn Association::poll_outbound_routed(Self) -> Array[RoutedPacket]
+pub fn Association::primary_path_index(Self) -> Int32
 pub fn Association::process_stateless_init(Config, BytesView, UInt64) -> Bytes raise AssocError
 pub fn Association::send(Self, Bytes, SendOptions, UInt64) -> Unit raise AssocError
 pub fn Association::send_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
@@ -100,6 +110,9 @@ pub(all) struct Config {
   max_init_retransmits : Int32
   assoc_max_retransmits : Int32
   max_message_size : Int32
+  local_addresses : Array[Bytes]
+  hb_interval_ms : UInt64
+  path_max_retrans : Int32
 }
 pub fn Config::default_client(UInt32, UInt32, UInt32, UInt32, num_outbound_streams? : UInt32, num_inbound_streams? : UInt32) -> Self
 pub fn Config::default_server(UInt32, UInt32, UInt32, UInt32, Bytes, num_outbound_streams? : UInt32, num_inbound_streams? : UInt32) -> Self
@@ -175,6 +188,12 @@ pub(all) enum ReliabilityPolicy {
   Reliable
   MaxRetransmits(Int32)
   TimedMs(UInt64)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RoutedPacket {
+  to : Bytes
+  raw : Bytes
 }
 
 #derive(Eq, @debug.Debug)
