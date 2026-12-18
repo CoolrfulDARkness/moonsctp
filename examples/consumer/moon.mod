@@ -7,5 +7,5 @@ preferred_target = "wasm"
 description = "Standalone consumer smoke project verifying CoolrfulDARkness/moonsctp published on mooncakes.io."
 
 import {
-  "CoolrfulDARkness/moonsctp@0.4.0",
+  "CoolrfulDARkness/moonsctp@0.5.0",
 }
