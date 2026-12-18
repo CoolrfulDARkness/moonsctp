@@ -13,7 +13,7 @@
 - [x] **关闭态补全 + T5 guard（§9.2）**：SHUTDOWN-SENT 应答 DATA、SHUTDOWN-ACK-SENT 重发、5 × RTO.Max 守卫；
 - [x] **§16 失败上限与默认值**：`Max.Init.Retransmits=8`、`Association.Max.Retrans=10`（SACK 清零）、`RTO.Min=1000ms`；
 - [x] **零窗口探测 + Max.Burst=4（§6.1 / §7.2.1 / §16）**与 **Fast Recovery（§7.2.4）**全状态机；
-- [x] **无效流 ERROR(cause 1)（§3.3.10.1）**、**I 位（§6.7）**、**Unrecognized Parameter(8)（§3.2.1 Table 3 / §3.2.2）**；
+- [x] **无效流 ERROR(cause 1)（§3.3.10.1）**、**I 位（§3.3.1）**、**Unrecognized Parameter(8)（§3.2.1 Table 3 / §3.2.2）**；
 - [x] 验收门禁：全仓 88 项测试三端零警告、`.mbti` 增量仅限上述声明 API（`Event` +3 变体、`Config` +3 字段、`handle_ootb`、Cookie v2 字段、`DataChunk.immediate`、INIT/INIT-ACK 参数字段）。
 
 ---

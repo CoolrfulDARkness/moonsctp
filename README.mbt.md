@@ -28,7 +28,7 @@
   - 每条 `stream_id` 独立维护 `next_ssn` 与 `B`/`E` 分片重组队列，同时支持 `U=1` 无序交付，单流丢包绝不阻塞其他并发流；
   - 三要素完备的 `SACK` 上报（Cumulative TSN + Gap Ack Blocks + Duplicate TSNs，含 64 项工程上限截断保护）、3-dup 快速重传、Jacobson/Karels RTO 指数退避、Slow Start / Congestion Avoidance 拥塞控制；
   - 支持 `Reliable`、`MaxRetransmits(n)`、`TimedMs(ms)` 三种可靠性策略，超限自动放弃分片并发送 `FORWARD_TSN` 即时解锁接收端。
-- **RFC 9260 核心符合性（0.4.0 阶段 A，单路径）**：§5.2.4 Table 12 全判定（Action A 重启重建 TCB + `Event::Restart` / B 同时建连 / C 迟到 Cookie / D 合法重发，未列组合静默丢弃）、§5.2.1 Item B、§5.2.2 Tie-Tags（76B v2 Cookie）、§5.2.3、§5.2.6 Stale Cookie ERROR、§8.4 无状态 `handle_ootb` 矩阵、§9.2 关闭补全 + T5-shutdown-guard、§16 失败上限（`Max.Init.Retransmits=8` / `Association.Max.Retrans=10` / `RTO.Min=1s`）、§6.1 零窗口探测 + Max.Burst=4、§7.2.4 Fast Recovery、§6.7 I 位、§3.3.10.1 无效流 ERROR(cause 1)、§3.2.1/§3.2.2 Unrecognized Parameter(8)。
+- **RFC 9260 核心符合性（0.4.0 阶段 A，单路径）**：§5.2.4 Table 12 全判定（Action A 重启重建 TCB + `Event::Restart` / B 同时建连 / C 迟到 Cookie / D 合法重发，未列组合静默丢弃）、§5.2.1 Item B、§5.2.2 Tie-Tags（76B v2 Cookie）、§5.2.3、§5.2.6 Stale Cookie ERROR、§8.4 无状态 `handle_ootb` 矩阵、§9.2 关闭补全 + T5-shutdown-guard、§16 失败上限（`Max.Init.Retransmits=8` / `Association.Max.Retrans=10` / `RTO.Min=1s`）、§6.1 零窗口探测 + Max.Burst=4、§7.2.4 Fast Recovery、I 位（§3.3.1 定义）、§3.3.10.1 无效流 ERROR(cause 1)、§3.2.1/§3.2.2 Unrecognized Parameter(8)。
 - **RFC 9260 多宿主与路径管理（0.5.0 阶段 B）**：
   - **双地址协商与路径表**（§3.3.2.1.1/.2/.5、§5.1.2）：INIT/INIT ACK 携带 IPv4/IPv6 地址 TLV，对端地址集合并去重（源地址领先、`MAX_PATHS` 截断），`Config::local_addresses` 非空即进入多宿主模式（空数组保持 v0.4.0 单路径字节级兼容）；
   - **路径验证与心跳引擎**（§5.4、§8.3）：64-bit HMAC-SHA256 nonce 恒定时间校验、逐路径 HB.interval 周期探测 + 确定性抖动 + 指数退避、`Event::PathActive`/`PathInactive` 路径状态事件；
