@@ -79,7 +79,7 @@ pub struct Association {
 pub fn Association::abort(Self, Bytes) -> Unit
 pub fn Association::change_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
 pub fn Association::connect(Self, UInt64) -> Array[Bytes] raise AssocError
-pub fn Association::handle_icmp_hint(Self, BytesView, Bool, Int32?, UInt64) -> Array[Event] raise AssocError
+pub fn Association::handle_icmp_hint(Self, BytesView, Bool, Int32?, UInt64) -> Array[Event]
 pub fn Association::handle_packet(Self, BytesView, UInt64) -> Array[Event] raise AssocError
 pub fn Association::handle_packet_from(Self, BytesView, UInt64, Bytes) -> Array[Event] raise AssocError
 pub fn Association::matches_tcb(Self, Bytes) -> Bool

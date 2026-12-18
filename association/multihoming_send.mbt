@@ -338,13 +338,13 @@ fn Association::am_dcs_value(self : Association) -> Int32 {
 /// message and hands over the embedded original packet (the packet this
 /// association sent, IP header already stripped) plus the ICMP class:
 ///
-/// - `unreachable = true` — a Destination/Protocol Unreachable that located
-///   this association: the peer transport is not serving SCTP at all. Per
-///   the phase contract this maps to T=1-ABORT semantics: the TCB is
+/// - `dest_unreachable = true` — a Destination/Protocol Unreachable that
+///   located this association: the peer transport is not serving SCTP at all.
+///   Per the phase contract this maps to T=1-ABORT semantics: the TCB is
 ///   destroyed and an `Event::Aborted` is produced; no wire ABORT is emitted
 ///   (the destination is unreachable).
-/// - `unreachable = false` with `pmtu_hint = Some(h)` — a Packet Too Big:
-///   the target path's PMTU drops to `h` (never below `MIN_PMTU`, §7.3),
+/// - `dest_unreachable = false` with `pmtu_hint = Some(h)` — a Packet Too
+///   Big: the target path's PMTU drops to `h` (never below `MIN_PMTU`, §7.3),
 ///   PMDCS is recomputed, and the affected unacknowledged fragments larger
 ///   than the new PMDCS are marked for retransmission.
 ///
@@ -356,10 +356,10 @@ fn Association::am_dcs_value(self : Association) -> Int32 {
 pub fn Association::handle_icmp_hint(
   self : Association,
   embedded : BytesView,
-  unreachable : Bool,
+  dest_unreachable : Bool,
   pmtu_hint : Int32?,
   now_ms : UInt64,
-) -> Array[Event] raise AssocError {
+) -> Array[Event] {
   ignore(now_ms)
   let events : Array[Event] = []
   if self.assoc_state == Closed {
@@ -399,7 +399,7 @@ pub fn Association::handle_icmp_hint(
       None => ()
     }
   }
-  if unreachable {
+  if dest_unreachable {
     // Protocol/Destination Unreachable for this association: T=1-ABORT
     // semantics — destroy the TCB, report the loss. Nothing is sent on the
     // wire (the destination cannot receive it).
