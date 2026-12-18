@@ -64,6 +64,14 @@ const PARAM_HEARTBEAT_INFO : UInt32 = 0x0001U
 const PARAM_STATE_COOKIE : UInt32 = 0x0007U
 
 ///|
+/// RFC 9260 §3.3.3.1.2 Unrecognized Parameter (returned inside INIT ACK).
+const PARAM_UNRECOGNIZED : UInt32 = 0x0008U
+
+///|
+/// RFC 9260 §3.3.2.1.4 Host Name Address (deprecated; receiver MUST ABORT).
+const PARAM_HOST_NAME : UInt32 = 0x000BU
+
+///|
 const PARAM_FORWARD_TSN_SUPPORTED : UInt32 = 0xC000U
 
 ///|
@@ -80,6 +88,9 @@ pub suberror PacketError {
 }
 
 ///|
+/// RFC 9260 §3.3.1 DATA chunk. The `immediate` flag is the RFC 7053 / RFC 9260
+/// §6.7 I-bit: set by the sender when it wants an immediate SACK (e.g. while
+/// draining in SHUTDOWN-PENDING or when the send window is full).
 #derive(Debug, Eq)
 pub(all) struct DataChunk {
   tsn : UInt32
@@ -89,10 +100,16 @@ pub(all) struct DataChunk {
   unordered : Bool
   beginning : Bool
   ending : Bool
+  immediate : Bool
   payload : Bytes
 }
 
 ///|
+/// RFC 9260 §3.3.2 INIT chunk. `has_hostname` reports a deprecated
+/// Host Name Address parameter (§3.3.2.1.4) that forces an ABORT response;
+/// `unrecognized_params` carries verbatim copies of unknown reportable
+/// parameters (§3.2.1 action bits 01/11) to be echoed back via the
+/// INIT ACK "Unrecognized Parameter" TLV (§3.2.2 / §3.3.3.1.2).
 #derive(Debug, Eq)
 pub(all) struct InitChunk {
   initiate_tag : UInt32
@@ -101,9 +118,15 @@ pub(all) struct InitChunk {
   num_inbound_streams : UInt32
   initial_tsn : UInt32
   forward_tsn_supported : Bool
+  has_hostname : Bool
+  unrecognized_params : Array[Bytes]
 }
 
 ///|
+/// RFC 9260 §3.3.3 INIT ACK chunk. `has_hostname` reports the deprecated
+/// Host Name Address parameter (§3.3.3 Table 8 Note 3); `unrecognized_params`
+/// carries the "Unrecognized Parameter" (type 8) TLV values this INIT ACK
+/// must return to the INIT sender (§3.2.2).
 #derive(Debug, Eq)
 pub(all) struct InitAckChunk {
   initiate_tag : UInt32
@@ -113,6 +136,8 @@ pub(all) struct InitAckChunk {
   initial_tsn : UInt32
   state_cookie : Bytes
   forward_tsn_supported : Bool
+  has_hostname : Bool
+  unrecognized_params : Array[Bytes]
 }
 
 ///|
@@ -300,6 +325,10 @@ fn encode_chunk_parts(chunk : Chunk) -> (Byte, Byte, Bytes) raise PacketError {
       if d.unordered {
         flags = flags | FLAG_DATA_U.to_uint()
       }
+      // RFC 9260 §6.7 (RFC 7053): I-bit requests an immediate SACK.
+      if d.immediate {
+        flags = flags | FLAG_DATA_I.to_uint()
+      }
       push_be32(body, d.tsn)
       push_be16(body, d.stream_id)
       push_be16(body, d.stream_seq)
@@ -330,6 +359,16 @@ fn encode_chunk_parts(chunk : Chunk) -> (Byte, Byte, Bytes) raise PacketError {
         ack.state_cookie,
         ack.forward_tsn_supported,
       )
+      // RFC 9260 §3.2.2 / §3.3.3.1.2: echo unrecognized reportable parameters
+      // copied verbatim (type, length and value) from the INIT chunk.
+      for i = 0; i < ack.unrecognized_params.length(); i = i + 1 {
+        encode_tlv(
+          body,
+          PARAM_UNRECOGNIZED,
+          ack.unrecognized_params[i],
+          i + 1 < ack.unrecognized_params.length() || ack.forward_tsn_supported,
+        )
+      }
       if ack.forward_tsn_supported {
         encode_tlv(body, PARAM_FORWARD_TSN_SUPPORTED, b"", false)
       }
@@ -408,13 +447,23 @@ fn decode_heartbeat_info(body : BytesView) -> Bytes raise PacketError {
 }
 
 ///|
+/// Parses INIT / INIT-ACK variable parameters. Returns
+/// `(state_cookie, forward_tsn_supported, has_hostname, unrecognized_params)`.
+/// Unrecognized parameters whose type asks for reporting (§3.2.1 action bits
+/// `01` or `11`) are collected as verbatim TLV copies so the caller can place
+/// them into the INIT ACK "Unrecognized Parameter" TLV (§3.2.2); action `01`
+/// additionally stops further parsing per §3.2.1. A deprecated Host Name
+/// Address parameter (§3.3.2.1.4) is flagged in `has_hostname` and stops
+/// parameter parsing.
 fn parse_init_params(
   params : BytesView,
   require_cookie : Bool,
-) -> (Bytes, Bool) raise PacketError {
+) -> (Bytes, Bool, Bool, Array[Bytes]) raise PacketError {
   let mut cookie : Bytes = b""
   let mut has_cookie = false
   let mut fwd_tsn = false
+  let mut hostname = false
+  let unrecognized : Array[Bytes] = []
   let mut pos = 0
   while pos < params.length() {
     if pos + 4 > params.length() {
@@ -433,17 +482,31 @@ fn parse_init_params(
         raise InvalidParameter("Forward-TSN-Supported TLV length must be 4")
       }
       fwd_tsn = true
+    } else if ptype == PARAM_HOST_NAME {
+      // RFC 9260 §3.3.2.1.4: deprecated Host Name Address parameter — the
+      // receiver MUST send an ABORT (with "Unresolvable Address" cause).
+      hostname = true
+      break
+    } else if ptype == PARAM_UNRECOGNIZED {
+      // RFC 9260 §3.3.3.1.2: the "Unrecognized Parameter" TLV of a decoded
+      // INIT ACK re-exposes the wrapped unknown parameter verbatim (minus
+      // the type-8 wrapper) so the encode/decode round trip preserves the
+      // §3.2.2 report; parsing continues with the following parameters.
+      unrecognized.push(slice_view(params, pos + 4, plen - 4))
     } else {
       // RFC 9260 §3.2.1 unknown parameter top-2-bit handling
       let action = (ptype >> 14) & 0x03U
       if action == 0U {
         break
       } else if action == 1U {
-        raise InvalidParameter(
-          "unrecognized critical parameter: " + ptype.to_string(),
-        )
+        // Stop processing, report via Unrecognized Parameter (§3.2.2)
+        unrecognized.push(slice_view(params, pos, plen))
+        break
+      } else if action == 3U {
+        // Skip and continue, report via Unrecognized Parameter (§3.2.2)
+        unrecognized.push(slice_view(params, pos, plen))
       }
-      // action == 2 or 3: skip and continue
+      // action == 2: skip and continue without reporting
     }
     if pos + plen == params.length() {
       break
@@ -457,7 +520,7 @@ fn parse_init_params(
   if require_cookie && (!has_cookie || cookie.length() == 0) {
     raise InvalidParameter("INIT-ACK missing non-empty State Cookie TLV")
   }
-  (cookie, fwd_tsn)
+  (cookie, fwd_tsn, hostname, unrecognized)
 }
 
 ///|
@@ -492,6 +555,7 @@ fn decode_chunk(
           unordered: (flags.to_uint() & FLAG_DATA_U.to_uint()) != 0U,
           beginning: (flags.to_uint() & FLAG_DATA_B.to_uint()) != 0U,
           ending: (flags.to_uint() & FLAG_DATA_E.to_uint()) != 0U,
+          immediate: (flags.to_uint() & FLAG_DATA_I.to_uint()) != 0U,
           payload,
         }),
       )
@@ -511,7 +575,10 @@ fn decode_chunk(
       if num_outbound_streams == 0U || num_inbound_streams == 0U {
         raise ProtocolViolation("INIT stream counts must not be zero")
       }
-      let (_, forward_tsn_supported) = parse_init_params(body[16:], false)
+      let (_, forward_tsn_supported, has_hostname, unrecognized) = parse_init_params(
+        body[16:],
+        false,
+      )
       Some(
         Init({
           initiate_tag,
@@ -520,6 +587,8 @@ fn decode_chunk(
           num_inbound_streams,
           initial_tsn,
           forward_tsn_supported,
+          has_hostname,
+          unrecognized_params: unrecognized,
         }),
       )
     }
@@ -538,7 +607,7 @@ fn decode_chunk(
       if num_outbound_streams == 0U || num_inbound_streams == 0U {
         raise ProtocolViolation("INIT-ACK stream counts must not be zero")
       }
-      let (state_cookie, forward_tsn_supported) = parse_init_params(
+      let (state_cookie, forward_tsn_supported, has_hostname, unrecognized) = parse_init_params(
         body[16:],
         true,
       )
@@ -551,6 +620,8 @@ fn decode_chunk(
           initial_tsn,
           state_cookie,
           forward_tsn_supported,
+          has_hostname,
+          unrecognized_params: unrecognized,
         }),
       )
     }

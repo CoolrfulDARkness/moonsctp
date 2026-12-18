@@ -5,6 +5,15 @@ pub struct Association {
   priv cfg : Config
   priv is_server : Bool
   priv mut assoc_state : AssocState
+  // RFC 9260 §5.2.4 Table 12 Action A: the local Verification Tag is mutable —
+  // an association restart adopts the new Initiate Tag minted by the §5.2.2
+  // INIT ACK response into the restart State Cookie.
+  priv mut local_vtag : UInt32
+  // RFC 9260 §5.2.2 Tie-Tags: a 64-bit nonce stored in the TCB and inside
+  // restart State Cookies linking a restarting peer to this TCB without
+  // revealing the real Verification Tags.
+  priv local_tie_tag : UInt32
+  priv peer_tie_tag : UInt32
   priv mut peer_vtag : UInt32
   priv mut negotiated_out_streams : UInt32
   priv mut negotiated_in_streams : UInt32
@@ -17,6 +26,15 @@ pub struct Association {
   priv mut ctrl_rto_ms : UInt64
   priv mut t1_deadline_ms : UInt64?
   priv mut t2_deadline_ms : UInt64?
+  // RFC 9260 §9.2 T5-shutdown-guard (5 × RTO.Max) bounding the whole
+  // shutdown sequence.
+  priv mut t5_deadline_ms : UInt64?
+  // RFC 9260 §5.1.4/§16 Max.Init.Retransmits budget (T1-init + T1-cookie).
+  priv mut t1_retransmits : Int32
+  // RFC 9260 §9.2/§16 Association.Max.Retrans budget (T2-shutdown).
+  priv mut t2_retransmits : Int32
+  // RFC 9260 §5.2.6 Stale Cookie ERROR counter while COOKIE-ECHOED.
+  priv mut stale_cookie_errors : Int32
   priv mut packets_sent : Int32
   priv mut packets_recv : Int32
   priv mut retransmissions : Int32
@@ -25,13 +43,101 @@ pub struct Association {
 }
 
 ///|
-/// Creates a new client-side SCTP association in the `Closed` state.
-pub fn Association::new_client(cfg : Config) -> Association raise AssocError {
-  validate_config(cfg, false)
+fn write_be32_fa(buf : FixedArray[Byte], off : Int32, v : UInt32) -> Unit {
+  buf[off] = ((v >> 24) & 0xFFU).to_byte()
+  buf[off + 1] = ((v >> 16) & 0xFFU).to_byte()
+  buf[off + 2] = ((v >> 8) & 0xFFU).to_byte()
+  buf[off + 3] = (v & 0xFFU).to_byte()
+}
+
+///|
+fn write_be16_fa(buf : FixedArray[Byte], off : Int32, v : UInt32) -> Unit {
+  buf[off] = ((v >> 8) & 0xFFU).to_byte()
+  buf[off + 1] = (v & 0xFFU).to_byte()
+}
+
+///|
+fn read_be32_bytes(b : Bytes, off : Int32) -> UInt32 {
+  (b[off].to_uint() << 24) |
+  (b[off + 1].to_uint() << 16) |
+  (b[off + 2].to_uint() << 8) |
+  b[off + 3].to_uint()
+}
+
+///|
+fn ascii_bytes(s : String) -> Bytes {
+  let out : FixedArray[Byte] = FixedArray::make(s.length(), b'\x00')
+  let mut i = 0
+  for ch in s {
+    let c = ch.to_int()
+    out[i] = if c >= 0 && c <= 0x7F { c.to_byte() } else { b'?' }
+    i = i + 1
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// Deterministic domain-separated derivation of the client-side cookie MAC
+/// key. Clients do not carry a configured `cookie_secret` but still mint
+/// HMAC-protected State Cookies for their own RFC 9260 §5.2.1 (Item B)
+/// collision responses, so a non-empty key is derived from the association
+/// identity fields.
+fn derive_client_cookie_key(cfg : Config) -> Bytes {
+  if cfg.cookie_secret.length() > 0 {
+    cfg.cookie_secret
+  } else {
+    let prefix : Bytes = b"moonsctp-client-cookie-key-v1"
+    let buf = FixedArray::make(prefix.length() + 20, b'\x00')
+    for i = 0; i < prefix.length(); i = i + 1 {
+      buf[i] = prefix[i]
+    }
+    let off = prefix.length()
+    write_be32_fa(buf, off, cfg.local_port)
+    write_be32_fa(buf, off + 4, cfg.remote_port)
+    write_be32_fa(buf, off + 8, cfg.local_vtag)
+    write_be32_fa(buf, off + 12, cfg.initial_tsn)
+    write_be16_fa(buf, off + 16, cfg.num_outbound_streams)
+    write_be16_fa(buf, off + 18, cfg.num_inbound_streams)
+    @cookie.sha256(Bytes::from_array(buf))
+  }
+}
+
+///|
+/// Deterministic Tie-Tag derivation (RFC 9260 §5.2.2: two 32-bit values
+/// stored in the TCB and inside restart State Cookies). Non-zero by
+/// construction; value 0 means "no Tie-Tag" per Table 12.
+fn derive_tie_tags(cfg : Config) -> (UInt32, UInt32) {
+  let prefix : Bytes = b"moonsctp-tie-tag-v1"
+  let buf = FixedArray::make(prefix.length() + 20, b'\x00')
+  for i = 0; i < prefix.length(); i = i + 1 {
+    buf[i] = prefix[i]
+  }
+  let off = prefix.length()
+  write_be32_fa(buf, off, cfg.local_port)
+  write_be32_fa(buf, off + 4, cfg.remote_port)
+  write_be32_fa(buf, off + 8, cfg.local_vtag)
+  write_be32_fa(buf, off + 12, cfg.initial_tsn)
+  write_be16_fa(buf, off + 16, cfg.num_outbound_streams)
+  write_be16_fa(buf, off + 18, cfg.num_inbound_streams)
+  let h = @cookie.sha256(Bytes::from_array(buf))
+  let l = read_be32_bytes(h, 0)
+  let p = read_be32_bytes(h, 4)
+  let local_tie = if l == 0U { 0x4D4F4F31U } else { l }
+  let peer_tie = if p == 0U { 0x4D4F4F32U } else { p }
+  (local_tie, peer_tie)
+}
+
+///|
+fn assoc_build(cfg : Config, is_server : Bool) -> Association raise AssocError {
+  validate_config(cfg, is_server)
+  let (local_tie, peer_tie) = derive_tie_tags(cfg)
   {
     cfg,
-    is_server: false,
+    is_server,
     assoc_state: Closed,
+    local_vtag: cfg.local_vtag,
+    local_tie_tag: local_tie,
+    peer_tie_tag: peer_tie,
     peer_vtag: 0U,
     negotiated_out_streams: cfg.num_outbound_streams,
     negotiated_in_streams: cfg.num_inbound_streams,
@@ -44,44 +150,100 @@ pub fn Association::new_client(cfg : Config) -> Association raise AssocError {
     ctrl_rto_ms: cfg.rto_initial_ms,
     t1_deadline_ms: None,
     t2_deadline_ms: None,
+    t5_deadline_ms: None,
+    t1_retransmits: 0,
+    t2_retransmits: 0,
+    stale_cookie_errors: 0,
     packets_sent: 0,
     packets_recv: 0,
     retransmissions: 0,
     forward_tsn_sent: 0,
     messages_delivered: 0,
   }
+}
+
+///|
+/// Creates a new client-side SCTP association in the `Closed` state.
+pub fn Association::new_client(cfg : Config) -> Association raise AssocError {
+  assoc_build(cfg, false)
 }
 
 ///|
 /// Creates a new server-side SCTP association in the `Closed` state.
 pub fn Association::new_server(cfg : Config) -> Association raise AssocError {
-  validate_config(cfg, true)
-  {
-    cfg,
-    is_server: true,
-    assoc_state: Closed,
-    peer_vtag: 0U,
-    negotiated_out_streams: cfg.num_outbound_streams,
-    negotiated_in_streams: cfg.num_inbound_streams,
-    peer_forward_tsn: false,
-    send_q: None,
-    recv_t: None,
-    outbound: [],
-    consumed_cookies: [],
-    saved_cookie: None,
-    ctrl_rto_ms: cfg.rto_initial_ms,
-    t1_deadline_ms: None,
-    t2_deadline_ms: None,
-    packets_sent: 0,
-    packets_recv: 0,
-    retransmissions: 0,
-    forward_tsn_sent: 0,
-    messages_delivered: 0,
-  }
+  assoc_build(cfg, true)
 }
 
 ///|
 const MAX_CONSUMED_COOKIES : Int32 = 256
+
+///|
+/// HMAC key used to seal/open this association's own State Cookies.
+fn Association::cookie_key(self : Association) -> Bytes {
+  derive_client_cookie_key(self.cfg)
+}
+
+///|
+/// RFC 9260 §5.2.2: the INIT ACK answering an unexpected INIT while a TCB
+/// exists MUST carry a new Initiate Tag. Derived deterministically from the
+/// association identity and the response time (Sans-I/O pure function model).
+fn Association::derive_new_initiate_tag(
+  self : Association,
+  now_ms : UInt64,
+) -> UInt32 {
+  let key = self.cookie_key()
+  let prefix : Bytes = b"moonsctp-new-initiate-tag-v1"
+  let buf = FixedArray::make(key.length() + prefix.length() + 24, b'\x00')
+  for i = 0; i < key.length(); i = i + 1 {
+    buf[i] = key[i]
+  }
+  let off = key.length()
+  for i = 0; i < prefix.length(); i = i + 1 {
+    buf[off + i] = prefix[i]
+  }
+  let off = off + prefix.length()
+  write_be32_fa(buf, off, self.local_vtag)
+  write_be32_fa(buf, off + 4, self.peer_vtag)
+  write_be32_fa(buf, off + 8, self.local_tie_tag)
+  write_be32_fa(buf, off + 12, self.peer_tie_tag)
+  write_be32_fa(buf, off + 16, (now_ms >> 32).to_uint())
+  write_be32_fa(buf, off + 20, (now_ms & 0xFFFFFFFFUL).to_uint())
+  let h = @cookie.sha256(Bytes::from_array(buf))
+  let mut v = read_be32_bytes(h, 0)
+  if v == 0U || v == self.local_vtag {
+    v = read_be32_bytes(h, 4)
+  }
+  if v == 0U || v == self.local_vtag {
+    v = v ^ 0x5A5A5A5AU
+  }
+  if v == 0U {
+    v = 0x00000001U
+  }
+  v
+}
+
+///|
+/// Empty deprecated Host Name Address TLV used as the "Unresolvable Address"
+/// error cause payload (RFC 9260 §3.3.10.5 / §3.3.2.1.4).
+fn hostname_tlv_info() -> Bytes {
+  Bytes::from_array([b'\x00', b'\x0B', b'\x00', b'\x04'])
+}
+
+///|
+/// RFC 9260 §3.3.10.1 Invalid Stream Identifier cause payload:
+/// Stream Identifier (2B, network byte order) + reserved (2B).
+fn invalid_stream_cause_info(stream_id : UInt32) -> Bytes {
+  let buf = FixedArray::make(4, b'\x00')
+  write_be16_fa(buf, 0, stream_id)
+  Bytes::from_array(buf)
+}
+
+///|
+/// RFC 9260 §3.3.10.3 Stale Cookie cause payload: Measure of Staleness in
+/// microseconds; zero per §3.3.10.3 when the sender chooses not to report it.
+fn stale_cookie_cause_info() -> Bytes {
+  Bytes::from_array([b'\x00', b'\x00', b'\x00', b'\x00'])
+}
 
 ///|
 fn decode_verified_packet(raw : BytesView) -> @packet.Packet raise AssocError {
@@ -154,6 +316,8 @@ fn Association::make_init_packet(self : Association) -> @packet.Packet {
         num_inbound_streams: self.cfg.num_inbound_streams,
         initial_tsn: self.cfg.initial_tsn,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   }
@@ -161,7 +325,11 @@ fn Association::make_init_packet(self : Association) -> @packet.Packet {
 
 ///|
 /// Stateless SYN-flood resistant `INIT` responder (RFC 9260 Section 5.1.3).
-/// Allocates zero per-client session state and signs a 64-byte HMAC-SHA256 cookie.
+/// Allocates zero per-client session state and signs a 76-byte HMAC-SHA256
+/// format-v2 cookie. An INIT carrying the deprecated Host Name Address
+/// parameter (§3.3.2.1.4) is answered with an ABORT (Unresolvable Address,
+/// cause 5). Unknown reportable parameters (§3.2.1 action bits 01/11) are
+/// echoed back inside the INIT ACK "Unrecognized Parameter" TLV (§3.2.2).
 pub fn Association::process_stateless_init(
   cfg : Config,
   raw_pkt : BytesView,
@@ -191,6 +359,17 @@ pub fn Association::process_stateless_init(
   if init.a_rwnd < 1500U {
     raise SecurityViolation("INIT a_rwnd below RFC 9260 minimum (1500)")
   }
+  if init.has_hostname {
+    // RFC 9260 §3.3.2.1.4: ABORT with an "Unresolvable Address" error cause.
+    return encode_packet_checked({
+      src_port: cfg.local_port,
+      dst_port: pkt.src_port,
+      verification_tag: init.initiate_tag,
+      chunks: [
+        @packet.Chunk::Abort(false, [{ code: 5U, info: hostname_tlv_info(), }]),
+      ],
+    })
+  }
   let out_streams = min_u32(cfg.num_outbound_streams, init.num_inbound_streams)
   let in_streams = min_u32(cfg.num_inbound_streams, init.num_outbound_streams)
   let cookie_payload : @cookie.CookiePayload = {
@@ -202,7 +381,12 @@ pub fn Association::process_stateless_init(
     in_streams,
     peer_arwnd: init.a_rwnd,
     created_ms: now_ms,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   }
+  // RFC 9260 §5.2.2: for a normal association INIT (CLOSED state, no TCB)
+  // the Tie-Tags MUST be 0 ("no previous TCB existed").
   let state_cookie = @cookie.seal_cookie(cfg.cookie_secret, cookie_payload)
   encode_packet_checked({
     src_port: cfg.local_port,
@@ -217,9 +401,113 @@ pub fn Association::process_stateless_init(
         initial_tsn: cfg.initial_tsn,
         state_cookie,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: init.unrecognized_params,
       }),
     ],
   })
+}
+
+///|
+/// RFC 9260 §5.2.1 (Item B): an INIT received while this endpoint is in
+/// COOKIE-WAIT or COOKIE-ECHOED (initialization collision). The endpoint
+/// responds with an INIT ACK built from its ORIGINAL parameters (Initiate Tag
+/// unchanged) plus a State Cookie minted from the received INIT. The state
+/// and the T1-init timer MUST NOT change. In COOKIE-ECHOED the TCB Tie-Tags
+/// are populated inside the State Cookie (§5.2.1 last paragraph).
+fn Association::respond_init_item_b(
+  self : Association,
+  init : @packet.InitChunk,
+  now_ms : UInt64,
+) -> Unit raise AssocError {
+  if init.a_rwnd < 1500U {
+    return
+  }
+  let cookie_echoed = self.assoc_state == CookieEchoed
+  let cookie_payload : @cookie.CookiePayload = {
+    local_vtag: self.local_vtag,
+    peer_vtag: init.initiate_tag,
+    local_tsn: self.cfg.initial_tsn,
+    peer_tsn: init.initial_tsn,
+    out_streams: min_u32(
+      self.cfg.num_outbound_streams,
+      init.num_inbound_streams,
+    ),
+    in_streams: min_u32(self.cfg.num_inbound_streams, init.num_outbound_streams),
+    peer_arwnd: init.a_rwnd,
+    created_ms: now_ms,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: if cookie_echoed {
+      self.local_tie_tag
+    } else {
+      0U
+    },
+    peer_tie_tag: if cookie_echoed {
+      self.peer_tie_tag
+    } else {
+      0U
+    },
+  }
+  let state_cookie = @cookie.seal_cookie(self.cookie_key(), cookie_payload)
+  self.encode_and_queue(init.initiate_tag, [
+    @packet.Chunk::InitAck({
+      initiate_tag: self.local_vtag,
+      a_rwnd: self.cfg.a_rwnd,
+      num_outbound_streams: self.cfg.num_outbound_streams,
+      num_inbound_streams: self.cfg.num_inbound_streams,
+      initial_tsn: self.cfg.initial_tsn,
+      state_cookie,
+      forward_tsn_supported: true,
+      has_hostname: false,
+      unrecognized_params: init.unrecognized_params,
+    }),
+  ])
+}
+
+///|
+/// RFC 9260 §5.2.2: an unexpected INIT for an existing association (states
+/// other than CLOSED, COOKIE-WAIT, COOKIE-ECHOED and SHUTDOWN-ACK-SENT). The
+/// INIT ACK MUST carry a new Initiate Tag and copy the current Tie-Tags into
+/// the State Cookie; the existing association and its TCB MUST NOT change.
+fn Association::respond_init_tcb_exists(
+  self : Association,
+  init : @packet.InitChunk,
+  now_ms : UInt64,
+) -> Unit raise AssocError {
+  if init.a_rwnd < 1500U {
+    return
+  }
+  let new_tag = self.derive_new_initiate_tag(now_ms)
+  let cookie_payload : @cookie.CookiePayload = {
+    local_vtag: new_tag,
+    peer_vtag: init.initiate_tag,
+    local_tsn: self.cfg.initial_tsn,
+    peer_tsn: init.initial_tsn,
+    out_streams: min_u32(
+      self.cfg.num_outbound_streams,
+      init.num_inbound_streams,
+    ),
+    in_streams: min_u32(self.cfg.num_inbound_streams, init.num_outbound_streams),
+    peer_arwnd: init.a_rwnd,
+    created_ms: now_ms,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: self.local_tie_tag,
+    peer_tie_tag: self.peer_tie_tag,
+  }
+  let state_cookie = @cookie.seal_cookie(self.cookie_key(), cookie_payload)
+  self.encode_and_queue(init.initiate_tag, [
+    @packet.Chunk::InitAck({
+      initiate_tag: new_tag,
+      a_rwnd: self.cfg.a_rwnd,
+      num_outbound_streams: self.cfg.num_outbound_streams,
+      num_inbound_streams: self.cfg.num_inbound_streams,
+      initial_tsn: self.cfg.initial_tsn,
+      state_cookie,
+      forward_tsn_supported: true,
+      has_hostname: false,
+      unrecognized_params: init.unrecognized_params,
+    }),
+  ])
 }
 
 ///|
@@ -239,6 +527,7 @@ pub fn Association::connect(
   self.assoc_state = CookieWait
   self.ctrl_rto_ms = self.cfg.rto_initial_ms
   self.t1_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
+  self.t1_retransmits = 0
   self.packets_sent = self.packets_sent + 1
   [init_bytes]
 }
@@ -254,68 +543,239 @@ fn Association::is_cookie_consumed(self : Association, digest : Bytes) -> Bool {
 }
 
 ///|
-/// RFC 9260 Section 5.2.4 "Handle a COOKIE ECHO Chunk When a TCB Exists":
-/// a server already hosting an association (any state other than `Closed`)
-/// must first authenticate the State Cookie (Section 5.1.5 steps 1-2,
-/// constant-time HMAC) and then compare its Verification Tags with the
-/// current association (Table 12):
+/// Comparison result of one State Cookie tag against the current TCB
+/// (RFC 9260 §5.2.4 Table 12 legend: M = matches, X = does not match,
+/// 0 = not known yet).
+priv enum TagCompare {
+  TagMatch
+  TagMismatch
+  TagUnknown
+}
+
+///|
+/// RFC 9260 §5.2.4 "Handle a COOKIE ECHO Chunk When a TCB Exists" — full
+/// Table 12 dispatch. Steps 1-2 authenticate the cookie (§5.1.5), step 3
+/// applies the lifespan rule (expired cookies whose tags both match stay
+/// valid per case E; expired cookies with mismatching tags are answered with
+/// ERROR(Stale Cookie, cause 3) and discarded), then Table 12 decides:
 ///
-/// - Local Tag M / Peer's Tag M (case E / Table 12 Action D): this is the
-///   legitimate T1-cookie retransmission of this association's own
-///   `COOKIE_ECHO` (e.g. after our `COOKIE_ACK` was lost). Re-send
-///   `COOKIE_ACK` and keep the current state untouched — no TSN, queue,
-///   timer or congestion-state reset, and no duplicate `Connected` event.
-///   The consumed-cookie replay table intentionally does not apply to a
-///   same-association retransmission, and per Section 5.2.4 step 3 the State
-///   Cookie counts as valid "even if the lifespan is exceeded".
-/// - Any other tag combination (cookie minted for a different association, or
-///   a new Verification Tag = restart attempt): rejected with
-///   `SecurityViolation` (anti-hijack; Association Restart is out of scope,
-///   see `docs/ARCHITECTURE.md` Section 2.2).
-fn Association::handle_cookie_echo_retransmit(
+/// - Action A (`X/X` + matching Tie-Tags): peer restart — rebuild the TCB
+///   from the cookie (new tags, new Initial TSN, §7.2.1 initial cwnd /
+///   ssthresh / flightsize), emit `Event::Restart`, enter ESTABLISHED.
+///   SHUTDOWN-ACK-SENT exception: no new association — resend SHUTDOWN ACK
+///   + ERROR("Cookie Received While Shutting Down", cause 10).
+/// - Action B (`M/X` or `M/0`): simultaneous-open collision — update the
+///   peer Verification Tag from the cookie, stop T1, COOKIE ACK, enter/stay
+///   ESTABLISHED.
+/// - Action C (`X/M` with no Tie-Tags): late own cookie — silently discard,
+///   state and timers untouched.
+/// - Action D (`M/M`): legitimate T1-cookie retransmission — re-answer
+///   COOKIE ACK; enter ESTABLISHED if still COOKIE-ECHOED; otherwise the
+///   TCB (state, TSNs, queues, congestion state) is left untouched.
+/// - Any combination not listed in Table 12: silently discarded.
+fn Association::handle_cookie_echo_tcb(
   self : Association,
+  pkt_vtag : UInt32,
   cookie_bytes : Bytes,
   now_ms : UInt64,
+  events : Array[Event],
 ) -> Unit raise AssocError {
-  let payload = @cookie.open_cookie(
-    self.cfg.cookie_secret,
+  // Steps 1-2 (§5.1.5): constant-time MAC + format authentication.
+  let opened : @cookie.CookiePayload = @cookie.open_cookie(
+    self.cookie_key(),
     cookie_bytes,
     now_ms,
     self.cfg.cookie_lifetime_ms,
   ) catch {
-    @cookie.Expired(_) =>
-      // Section 5.2.4 step 3, case E: "If both Verification Tags in the State
+    @cookie.Expired(_) => {
+      // Step 3: re-open with an unlimited lifetime to read the payload for
+      // the tag comparison. Case E: "If both Verification Tags in the State
       // Cookie match the Verification Tags of the current association,
       // consider the State Cookie valid, even if the lifespan is exceeded."
-      // Re-open with an unlimited lifetime so the tag comparison below
-      // decides; cookies whose tags do not match stay rejected there
-      // (anti-hijack semantics unchanged).
-      @cookie.open_cookie(
-        self.cfg.cookie_secret,
+      let p2 = @cookie.open_cookie(
+        self.cookie_key(),
         cookie_bytes,
         now_ms,
         0xFFFFFFFFFFFFFFFFUL,
       ) catch {
         err => raise SecurityViolation(cookie_error_message(err))
       }
+      if p2.local_vtag == self.local_vtag &&
+        self.peer_vtag != 0U &&
+        p2.peer_vtag == self.peer_vtag {
+        p2
+      } else {
+        // Expired cookie with tags that do not both match: discard the
+        // COOKIE ECHO and transmit ERROR(Stale Cookie) (§5.2.4 step 3).
+        let reply_vtag = if self.peer_vtag != 0U {
+          self.peer_vtag
+        } else {
+          pkt_vtag
+        }
+        self.encode_and_queue_infallible(reply_vtag, [
+          @packet.Chunk::Error([{ code: 3U, info: stale_cookie_cause_info(), }]),
+        ])
+        return
+      }
+    }
     err => raise SecurityViolation(cookie_error_message(err))
   }
-  if payload.peer_vtag == 0U ||
-    payload.out_streams == 0U ||
-    payload.in_streams == 0U {
+  if opened.peer_vtag == 0U ||
+    opened.out_streams == 0U ||
+    opened.in_streams == 0U {
     raise SecurityViolation("malformed cookie payload")
   }
-  if payload.local_vtag != self.cfg.local_vtag {
-    raise SecurityViolation("cookie local_vtag mismatch")
+  // §5.1.5 step 3: the packet Verification Tag must equal the cookie's local
+  // tag (the COOKIE ECHO sender addresses us with our own tag).
+  if pkt_vtag != opened.local_vtag {
+    return
   }
-  if payload.peer_vtag != self.peer_vtag {
-    raise SecurityViolation(
-      "COOKIE_ECHO rejected: State Cookie does not match the existing association",
-    )
+
+  let m_local = opened.local_vtag == self.local_vtag
+  let m_peer : TagCompare = if self.peer_vtag == 0U {
+    TagUnknown
+  } else if opened.peer_vtag == self.peer_vtag {
+    TagMatch
+  } else {
+    TagMismatch
   }
-  // Table 12 Action D: re-send COOKIE ACK. State, TSNs, queues, timers and
-  // congestion state are intentionally left untouched.
-  self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+  let tie_local_ok = opened.local_tie_tag != 0U &&
+    opened.local_tie_tag == self.local_tie_tag
+  let tie_peer_ok = opened.peer_tie_tag != 0U &&
+    opened.peer_tie_tag == self.peer_tie_tag
+  let ties_absent = opened.local_tie_tag == 0U && opened.peer_tie_tag == 0U
+
+  match m_peer {
+    TagMatch =>
+      if m_local {
+        // Action D: legitimate retransmission (case E / Table 12 row 5).
+        if self.assoc_state == CookieEchoed {
+          self.assoc_state = Established
+          self.saved_cookie = None
+          self.t1_deadline_ms = None
+          self.t1_retransmits = 0
+          events.push(Event::Connected)
+        }
+        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+      } else if ties_absent {
+        // Table 12 row 4 (`X/M/0/0`) — Action C: the local endpoint's own
+        // cookie arrived late. Discard silently; keep state and timers.
+        return
+      } else {
+        // `X/M` with Tie-Tags present is not listed in Table 12 → discard.
+        return
+      }
+    TagMismatch | TagUnknown =>
+      if m_local {
+        // Action B: simultaneous-open collision — the peer picked a new tag
+        // (or this endpoint had not recorded one yet). Update the peer
+        // Verification Tag from the State Cookie, stop T1, COOKIE ACK, and
+        // stay in or enter ESTABLISHED.
+        if self.send_q is None && self.recv_t is None {
+          // Embryonic TCB without transmit/receive state (Item B collision):
+          // initialize both from the State Cookie parameters.
+          self.negotiated_out_streams = min_u32(
+            self.cfg.num_outbound_streams,
+            opened.out_streams,
+          )
+          self.negotiated_in_streams = min_u32(
+            self.cfg.num_inbound_streams,
+            opened.in_streams,
+          )
+          self.peer_forward_tsn = true
+          self.send_q = Some(
+            SendQueue::new(
+              opened.local_tsn,
+              self.negotiated_out_streams,
+              self.cfg.max_payload_size,
+              self.cfg.max_message_size,
+              opened.peer_arwnd,
+              self.cfg.rto_initial_ms,
+              self.cfg.rto_min_ms,
+              self.cfg.rto_max_ms,
+            ),
+          )
+          self.recv_t = Some(
+            RecvTracker::new(
+              opened.peer_tsn,
+              self.negotiated_in_streams,
+              self.cfg.max_message_size,
+              self.cfg.a_rwnd,
+            ),
+          )
+        }
+        self.peer_vtag = opened.peer_vtag
+        self.t1_deadline_ms = None
+        self.t1_retransmits = 0
+        self.saved_cookie = None
+        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+        match self.assoc_state {
+          CookieWait | CookieEchoed => {
+            self.assoc_state = Established
+            events.push(Event::Connected)
+          }
+          _ => ()
+        }
+      } else if tie_local_ok && tie_peer_ok {
+        // Action A (`X/X` + matching Tie-Tags): the peer restarted.
+        if self.assoc_state == ShutdownAckSent {
+          // §5.2.4 Action A SHUTDOWN-ACK-SENT exception: do NOT set up a new
+          // association — resend SHUTDOWN ACK + ERROR("Cookie Received While
+          // Shutting Down", cause 10).
+          self.encode_and_queue(self.peer_vtag, [@packet.Chunk::ShutdownAck])
+          self.encode_and_queue(self.peer_vtag, [
+            @packet.Chunk::Error([{ code: 10U, info: b"", }]),
+          ])
+          return
+        }
+        // Treat the existing session as if it received an ABORT followed by
+        // a new COOKIE ECHO: rebuild the TCB from the cookie parameters with
+        // congestion control reset to its §7.2.1 initial values.
+        self.local_vtag = opened.local_vtag
+        self.peer_vtag = opened.peer_vtag
+        self.negotiated_out_streams = min_u32(
+          self.cfg.num_outbound_streams,
+          opened.out_streams,
+        )
+        self.negotiated_in_streams = min_u32(
+          self.cfg.num_inbound_streams,
+          opened.in_streams,
+        )
+        self.peer_forward_tsn = true
+        self.send_q = Some(
+          SendQueue::new(
+            opened.local_tsn,
+            self.negotiated_out_streams,
+            self.cfg.max_payload_size,
+            self.cfg.max_message_size,
+            opened.peer_arwnd,
+            self.cfg.rto_initial_ms,
+            self.cfg.rto_min_ms,
+            self.cfg.rto_max_ms,
+          ),
+        )
+        self.recv_t = Some(
+          RecvTracker::new(
+            opened.peer_tsn,
+            self.negotiated_in_streams,
+            self.cfg.max_message_size,
+            self.cfg.a_rwnd,
+          ),
+        )
+        self.saved_cookie = None
+        self.t1_deadline_ms = None
+        self.t2_deadline_ms = None
+        self.t5_deadline_ms = None
+        self.t1_retransmits = 0
+        self.t2_retransmits = 0
+        events.push(Event::Restart)
+        self.assoc_state = Established
+        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::CookieAck])
+      } else {
+        // Combination not listed in Table 12 → silently discarded.
+        return
+      }
+  }
 }
 
 ///|
@@ -324,19 +784,50 @@ fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
     Some(sq) => {
       let batch = sq.collect_outbound(now_ms)
       self.retransmissions = self.retransmissions + batch.retransmitted
-      for i = 0; i < batch.chunks.length(); i = i + 1 {
-        match batch.chunks[i] {
+      let n = batch.chunks.length()
+      let mut last_data_idx = -1
+      for k = 0; k < n; k = k + 1 {
+        if batch.chunks[k] is @packet.Chunk::Data(_) {
+          last_data_idx = k
+        }
+      }
+      for k = 0; k < n; k = k + 1 {
+        match batch.chunks[k] {
           @packet.Chunk::ForwardTsn(_) =>
             if self.peer_forward_tsn {
               self.forward_tsn_sent = self.forward_tsn_sent + 1
-              self.encode_and_queue_infallible(self.peer_vtag, [batch.chunks[i]])
+              self.encode_and_queue_infallible(self.peer_vtag, [batch.chunks[k]])
             }
-          _ =>
-            self.encode_and_queue_infallible(self.peer_vtag, [batch.chunks[i]])
+          @packet.Chunk::Data(dc) => {
+            // RFC 9260 §6.7 (I-bit): request an immediate SACK when draining
+            // in SHUTDOWN-PENDING or when the send window was exhausted.
+            let immediate = self.assoc_state == ShutdownPending ||
+              (batch.window_limited && k == last_data_idx)
+            if immediate {
+              self.encode_and_queue_infallible(self.peer_vtag, [
+                @packet.Chunk::Data({ ..dc, immediate: true, }),
+              ])
+            } else {
+              self.encode_and_queue_infallible(self.peer_vtag, [
+                @packet.Chunk::Data(dc),
+              ])
+            }
+          }
+          other => self.encode_and_queue_infallible(self.peer_vtag, [other])
         }
       }
     }
     None => ()
+  }
+}
+
+///|
+/// Arms the RFC 9260 §9.2 T5-shutdown-guard timer (5 × RTO.Max) if not
+/// already running.
+fn Association::arm_t5(self : Association, now_ms : UInt64) -> Unit {
+  match self.t5_deadline_ms {
+    None => self.t5_deadline_ms = Some(now_ms + 5UL * self.cfg.rto_max_ms)
+    Some(_) => ()
   }
 }
 
@@ -364,6 +855,8 @@ fn Association::check_shutdown_drain(
       self.assoc_state = ShutdownSent
       self.ctrl_rto_ms = self.cfg.rto_initial_ms
       self.t2_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
+      self.t2_retransmits = 0
+      self.arm_t5(now_ms)
     }
     ShutdownReceived => {
       self.encode_and_queue_infallible(self.peer_vtag, [
@@ -372,9 +865,33 @@ fn Association::check_shutdown_drain(
       self.assoc_state = ShutdownAckSent
       self.ctrl_rto_ms = self.cfg.rto_initial_ms
       self.t2_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
+      self.t2_retransmits = 0
+      self.arm_t5(now_ms)
     }
     _ => ()
   }
+}
+
+///|
+/// Terminates the association: optionally emits an ABORT chunk on the wire
+/// (RFC 9260 §9.2 T5 guard), destroys the TCB and reports `Event::Aborted`.
+fn Association::terminate(
+  self : Association,
+  reason : String,
+  send_abort : Bool,
+  events : Array[Event],
+) -> Unit {
+  if send_abort {
+    self.abort(ascii_bytes(reason))
+  } else {
+    self.assoc_state = Closed
+    self.t1_deadline_ms = None
+    self.t2_deadline_ms = None
+    self.t5_deadline_ms = None
+    self.send_q = None
+    self.recv_t = None
+  }
+  events.push(Event::Aborted(reason))
 }
 
 ///|
@@ -397,34 +914,73 @@ pub fn Association::handle_packet(
 
   let events : Array[Event] = []
   let mut need_sack = false
+  // RFC 9260 §3.3.10.1 Invalid Stream Identifier causes collected while
+  // processing DATA chunks in this packet (bundled with the SACK reply).
+  let stream_errors : Array[@packet.ErrorCause] = []
 
-  // Packet-level Verification Tag checks (RFC 9260 Section 8.5)
+  // Packet-level Verification Tag checks (RFC 9260 §8.5 / §8.5.1).
+  // Mismatched packets are silently discarded per §8.5 ("the receiver MUST
+  // silently discard the packet and MUST NOT process it any further").
   let first = pkt.chunks[0]
   match first {
-    @packet.Chunk::Init(_) => {
-      if pkt.verification_tag != 0U {
-        raise SecurityViolation("INIT must have zero Verification Tag")
+    @packet.Chunk::Init(init) => {
+      // §8.5.1(A): INIT packets MUST carry Verification Tag 0 and contain
+      // only the INIT chunk; otherwise silently discard.
+      if pkt.verification_tag != 0U || pkt.chunks.length() != 1 {
+        return events
       }
-      if pkt.chunks.length() != 1 {
-        raise SecurityViolation("INIT must not be bundled")
+      // §3.3.2.1.4: deprecated Host Name Address parameter → ABORT.
+      if init.has_hostname {
+        self.encode_and_queue_infallible(init.initiate_tag, [
+          @packet.Chunk::Abort(false, [{ code: 5U, info: hostname_tlv_info(), }]),
+        ])
+        return events
       }
-      if !self.is_server {
+      // §9.2: INIT in SHUTDOWN-ACK-SENT → discard the INIT and retransmit
+      // the SHUTDOWN ACK.
+      if self.assoc_state == ShutdownAckSent {
+        self.encode_and_queue_infallible(self.peer_vtag, [
+          @packet.Chunk::ShutdownAck,
+        ])
+        return events
+      }
+      if !self.is_server && self.assoc_state == Closed {
         raise SecurityViolation("client does not accept INIT")
       }
-      // Stateless response without mutating association state.
-      let ack_bytes = Association::process_stateless_init(self.cfg, raw, now_ms)
-      self.outbound.push(ack_bytes)
-      self.packets_sent = self.packets_sent + 1
-      return events
+      match self.assoc_state {
+        CookieWait | CookieEchoed => {
+          // §5.2.1 (Item B): respond with original parameters; the state and
+          // the T1-init timer MUST NOT change.
+          self.respond_init_item_b(init, now_ms)
+          return events
+        }
+        Closed => {
+          // Stateless response without mutating association state.
+          let ack_bytes = Association::process_stateless_init(
+            self.cfg,
+            raw,
+            now_ms,
+          )
+          self.outbound.push(ack_bytes)
+          self.packets_sent = self.packets_sent + 1
+          return events
+        }
+        _ => {
+          // §5.2.2: unexpected INIT while a TCB exists — INIT ACK with a new
+          // Initiate Tag and the current Tie-Tags; TCB unchanged.
+          self.respond_init_tcb_exists(init, now_ms)
+          return events
+        }
+      }
     }
     @packet.Chunk::Abort(t_bit, causes) => {
       let valid_vtag = if t_bit {
         self.peer_vtag != 0U && pkt.verification_tag == self.peer_vtag
       } else {
-        pkt.verification_tag == self.cfg.local_vtag
+        pkt.verification_tag == self.local_vtag
       }
       if !valid_vtag {
-        // RFC 9260 Section 8.5.1: silently ignore ABORT with mismatched VTag.
+        // RFC 9260 §8.5.1: silently ignore ABORT with mismatched VTag.
         return events
       }
       let reason = if causes.length() > 0 && causes[0].info.length() > 0 {
@@ -435,6 +991,7 @@ pub fn Association::handle_packet(
       self.assoc_state = Closed
       self.t1_deadline_ms = None
       self.t2_deadline_ms = None
+      self.t5_deadline_ms = None
       self.send_q = None
       self.recv_t = None
       events.push(Event::Aborted(reason))
@@ -444,94 +1001,119 @@ pub fn Association::handle_packet(
       let valid_vtag = if t_bit {
         self.peer_vtag != 0U && pkt.verification_tag == self.peer_vtag
       } else {
-        pkt.verification_tag == self.cfg.local_vtag
+        pkt.verification_tag == self.local_vtag
       }
       if !valid_vtag {
-        raise SecurityViolation("SHUTDOWN_COMPLETE Verification Tag mismatch")
+        // RFC 9260 §8.5.1(C): silently discard.
+        return events
       }
     }
+    @packet.Chunk::ShutdownAck =>
+      // RFC 9260 §8.5.1(E): a SHUTDOWN ACK received in COOKIE-WAIT or
+      // COOKIE-ECHOED is treated as an OOTB packet (§8.4 step 5) — respond
+      // with SHUTDOWN COMPLETE (T=1, reflected Verification Tag).
+      match self.assoc_state {
+        CookieWait | CookieEchoed => {
+          self.encode_and_queue_infallible(pkt.verification_tag, [
+            @packet.Chunk::ShutdownComplete(true),
+          ])
+          return events
+        }
+        _ => if pkt.verification_tag != self.local_vtag { return events }
+      }
+    // COOKIE ECHO packets are exempt from the strict §8.5 tag rule
+    // (§8.5.1(D): "the receiver of a COOKIE ECHO chunk follows the
+    // procedures in Section 5"); the cookie paths validate tags themselves.
+    @packet.Chunk::CookieEcho(_) => ()
     _ =>
-      if pkt.verification_tag == 0U ||
-        pkt.verification_tag != self.cfg.local_vtag {
-        raise SecurityViolation("Verification Tag mismatch")
+      if pkt.verification_tag == 0U || pkt.verification_tag != self.local_vtag {
+        return events
       }
   }
 
   for i = 0; i < pkt.chunks.length(); i = i + 1 {
     match pkt.chunks[i] {
       @packet.Chunk::Init(_) =>
-        raise SecurityViolation("bundled INIT is forbidden")
-      @packet.Chunk::InitAck(ack) => {
-        if pkt.chunks.length() != 1 {
-          raise SecurityViolation("INIT_ACK must not be bundled")
-        }
+        // §8.5.1(A): a tag-0 packet must contain only the INIT chunk; any
+        // other bundling is silently discarded.
+        return events
+      @packet.Chunk::InitAck(ack) =>
+        // RFC 9260 §5.2.3: an INIT ACK in any state other than COOKIE-WAIT
+        // is silently discarded (old or duplicated INIT processing).
         if self.is_server || self.assoc_state != CookieWait {
-          raise SecurityViolation("unexpected INIT_ACK in current state")
-        }
-        if ack.initiate_tag == 0U {
+          ()
+        } else if ack.has_hostname {
+          // §3.3.3 Table 8 Note 3: INIT ACK with Host Name Address → ABORT.
+          self.encode_and_queue_infallible(ack.initiate_tag, [
+            @packet.Chunk::Abort(false, [
+              { code: 5U, info: hostname_tlv_info(), },
+            ]),
+          ])
+        } else if ack.initiate_tag == 0U {
           raise SecurityViolation("INIT_ACK initiate_tag must not be zero")
-        }
-        if ack.num_outbound_streams == 0U || ack.num_inbound_streams == 0U {
+        } else if ack.num_outbound_streams == 0U ||
+          ack.num_inbound_streams == 0U {
           raise SecurityViolation("INIT_ACK stream counts must be non-zero")
-        }
-        if ack.a_rwnd < 1500U {
+        } else if ack.a_rwnd < 1500U {
           raise SecurityViolation("INIT_ACK a_rwnd below minimum")
-        }
-        if ack.state_cookie.length() == 0 {
+        } else if ack.state_cookie.length() == 0 {
           raise SecurityViolation("INIT_ACK missing state cookie")
+        } else {
+          self.peer_vtag = ack.initiate_tag
+          self.negotiated_out_streams = min_u32(
+            self.cfg.num_outbound_streams,
+            ack.num_inbound_streams,
+          )
+          self.negotiated_in_streams = min_u32(
+            self.cfg.num_inbound_streams,
+            ack.num_outbound_streams,
+          )
+          self.peer_forward_tsn = ack.forward_tsn_supported
+          self.send_q = Some(
+            SendQueue::new(
+              self.cfg.initial_tsn,
+              self.negotiated_out_streams,
+              self.cfg.max_payload_size,
+              self.cfg.max_message_size,
+              ack.a_rwnd,
+              self.cfg.rto_initial_ms,
+              self.cfg.rto_min_ms,
+              self.cfg.rto_max_ms,
+            ),
+          )
+          self.recv_t = Some(
+            RecvTracker::new(
+              ack.initial_tsn,
+              self.negotiated_in_streams,
+              self.cfg.max_message_size,
+              self.cfg.a_rwnd,
+            ),
+          )
+          self.saved_cookie = Some(ack.state_cookie)
+          self.encode_and_queue(self.peer_vtag, [
+            @packet.Chunk::CookieEcho(ack.state_cookie),
+          ])
+          // The T1-cookie phase starts a fresh Max.Init.Retransmits budget.
+          self.t1_retransmits = 0
+          self.assoc_state = CookieEchoed
+          self.ctrl_rto_ms = self.cfg.rto_initial_ms
+          self.t1_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
         }
-        self.peer_vtag = ack.initiate_tag
-        self.negotiated_out_streams = min_u32(
-          self.cfg.num_outbound_streams,
-          ack.num_inbound_streams,
-        )
-        self.negotiated_in_streams = min_u32(
-          self.cfg.num_inbound_streams,
-          ack.num_outbound_streams,
-        )
-        self.peer_forward_tsn = ack.forward_tsn_supported
-        self.send_q = Some(
-          SendQueue::new(
-            self.cfg.initial_tsn,
-            self.negotiated_out_streams,
-            self.cfg.max_payload_size,
-            self.cfg.max_message_size,
-            ack.a_rwnd,
-            self.cfg.rto_initial_ms,
-            self.cfg.rto_max_ms,
-          ),
-        )
-        self.recv_t = Some(
-          RecvTracker::new(
-            ack.initial_tsn,
-            self.negotiated_in_streams,
-            self.cfg.max_message_size,
-            self.cfg.a_rwnd,
-          ),
-        )
-        self.saved_cookie = Some(ack.state_cookie)
-        self.encode_and_queue(self.peer_vtag, [
-          @packet.Chunk::CookieEcho(ack.state_cookie),
-        ])
-        self.assoc_state = CookieEchoed
-        self.ctrl_rto_ms = self.cfg.rto_initial_ms
-        self.t1_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
-      }
-      @packet.Chunk::CookieEcho(cookie_bytes) => {
-        if !self.is_server {
-          raise SecurityViolation("client does not accept COOKIE_ECHO")
-        }
+      @packet.Chunk::CookieEcho(cookie_bytes) =>
         if self.assoc_state != Closed {
-          // RFC 9260 Section 5.2.4 "Handle a COOKIE ECHO Chunk When a TCB
-          // Exists": a COOKIE_ECHO arriving while a TCB exists is
-          // authenticated and compared against the current association's
-          // Verification Tags (Table 12) — a legitimate same-association
-          // retransmission is re-answered (case E / Action D), everything
-          // else is rejected as a hijack/restart attempt.
-          self.handle_cookie_echo_retransmit(cookie_bytes, now_ms)
+          // RFC 9260 §5.2.4 "Handle a COOKIE ECHO Chunk When a TCB Exists":
+          // authenticate (§5.1.5 steps 1-2), apply the lifespan rule
+          // (step 3), then dispatch on Table 12 (Actions A-D; unlisted
+          // combinations are silently discarded).
+          self.handle_cookie_echo_tcb(
+            pkt.verification_tag,
+            cookie_bytes,
+            now_ms,
+            events,
+          )
         } else {
           let payload = @cookie.open_cookie(
-            self.cfg.cookie_secret,
+            self.cookie_key(),
             cookie_bytes,
             now_ms,
             self.cfg.cookie_lifetime_ms,
@@ -573,6 +1155,7 @@ pub fn Association::handle_packet(
               self.cfg.max_message_size,
               payload.peer_arwnd,
               self.cfg.rto_initial_ms,
+              self.cfg.rto_min_ms,
               self.cfg.rto_max_ms,
             ),
           )
@@ -588,7 +1171,6 @@ pub fn Association::handle_packet(
           self.assoc_state = Established
           events.push(Event::Connected)
         }
-      }
       @packet.Chunk::CookieAck => {
         // RFC 9260 Section 5.2.5: a COOKIE ACK received after the
         // COOKIE-ECHOED stage is silently discarded. This is reachable now
@@ -612,6 +1194,7 @@ pub fn Association::handle_packet(
           self.assoc_state = Established
           self.saved_cookie = None
           self.t1_deadline_ms = None
+          self.t1_retransmits = 0
           events.push(Event::Connected)
         }
       }
@@ -623,15 +1206,30 @@ pub fn Association::handle_packet(
         if !can_recv_data {
           raise SecurityViolation("DATA chunk rejected before Established")
         }
+        // RFC 9260 §6.7 (I-bit): an I=1 DATA chunk requests an immediate
+        // SACK. This implementation acknowledges every DATA chunk
+        // immediately (need_sack below), which already satisfies the I-bit
+        // contract; the flag is therefore accepted without extra buffering.
         match self.recv_t {
-          Some(rt) => {
-            let msgs = rt.on_data(dc)
-            for k = 0; k < msgs.length(); k = k + 1 {
-              self.messages_delivered = self.messages_delivered + 1
-              events.push(Event::Message(msgs[k]))
+          Some(rt) =>
+            if !rt.has_stream(dc.stream_id) {
+              // RFC 9260 §3.3.10.1: DATA on a nonexistent stream — the
+              // chunk is dropped but the packet is not: the TSN is still
+              // acknowledged and ERROR(Invalid Stream Identifier) is sent.
+              rt.ack_invalid_stream(dc)
+              stream_errors.push({
+                code: 1U,
+                info: invalid_stream_cause_info(dc.stream_id),
+              })
+              need_sack = true
+            } else {
+              let msgs = rt.on_data(dc)
+              for k = 0; k < msgs.length(); k = k + 1 {
+                self.messages_delivered = self.messages_delivered + 1
+                events.push(Event::Message(msgs[k]))
+              }
+              need_sack = true
             }
-            need_sack = true
-          }
           None => raise InvalidState("receive tracker uninitialized")
         }
       }
@@ -692,6 +1290,7 @@ pub fn Association::handle_packet(
             }
             events.push(Event::PeerShutdown)
             self.assoc_state = ShutdownReceived
+            self.arm_t5(now_ms)
             self.check_shutdown_drain(now_ms)
           }
           ShutdownSent => {
@@ -703,6 +1302,7 @@ pub fn Association::handle_packet(
             self.encode_and_queue(self.peer_vtag, [@packet.Chunk::ShutdownAck])
             self.assoc_state = ShutdownAckSent
             self.t2_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
+            self.arm_t5(now_ms)
           }
           ShutdownReceived => {
             match self.send_q {
@@ -713,7 +1313,12 @@ pub fn Association::handle_packet(
           }
           ShutdownAckSent =>
             self.encode_and_queue(self.peer_vtag, [@packet.Chunk::ShutdownAck])
-          _ => raise SecurityViolation("SHUTDOWN rejected before Established")
+          // RFC 9260 §9.2: a SHUTDOWN arriving while the handshake is still
+          // in progress (embryonic TCB) is silently discarded — there is no
+          // established association to shut down yet.
+          CookieWait | CookieEchoed => ()
+          Closed =>
+            raise SecurityViolation("SHUTDOWN rejected before Established")
         }
       @packet.Chunk::ShutdownAck =>
         match self.assoc_state {
@@ -724,22 +1329,23 @@ pub fn Association::handle_packet(
             self.assoc_state = Closed
             self.t1_deadline_ms = None
             self.t2_deadline_ms = None
+            self.t5_deadline_ms = None
             events.push(Event::Closed)
           }
-          _ =>
-            raise SecurityViolation("unexpected SHUTDOWN_ACK in current state")
+          // RFC 9260 §8.5.1(E): other states either handled at packet level
+          // (OOTB response) or silently discard the unexpected chunk.
+          _ => ()
         }
-      @packet.Chunk::ShutdownComplete(_) => {
-        if self.assoc_state != ShutdownAckSent {
-          raise SecurityViolation(
-            "unexpected SHUTDOWN_COMPLETE in current state",
-          )
+      @packet.Chunk::ShutdownComplete(_) =>
+        // RFC 9260 §8.5.1(C) / §9.2: only SHUTDOWN-ACK-SENT consumes a
+        // SHUTDOWN COMPLETE; every other state silently discards it.
+        if self.assoc_state == ShutdownAckSent {
+          self.assoc_state = Closed
+          self.t1_deadline_ms = None
+          self.t2_deadline_ms = None
+          self.t5_deadline_ms = None
+          events.push(Event::Closed)
         }
-        self.assoc_state = Closed
-        self.t1_deadline_ms = None
-        self.t2_deadline_ms = None
-        events.push(Event::Closed)
-      }
       @packet.Chunk::Abort(_, causes) => {
         let reason = if causes.length() > 0 && causes[0].info.length() > 0 {
           bytes_to_ascii_lossy(causes[0].info)
@@ -749,12 +1355,25 @@ pub fn Association::handle_packet(
         self.assoc_state = Closed
         self.t1_deadline_ms = None
         self.t2_deadline_ms = None
+        self.t5_deadline_ms = None
         self.send_q = None
         self.recv_t = None
         events.push(Event::Aborted(reason))
         return events
       }
-      @packet.Chunk::Error(_) => ()
+      @packet.Chunk::Error(causes) => {
+        // RFC 9260 §5.2.6: an ERROR with the "Stale Cookie" cause is silently
+        // discarded in every state; while COOKIE-ECHOED it is counted.
+        let mut stale = false
+        for k = 0; k < causes.length(); k = k + 1 {
+          if causes[k].code == 3U {
+            stale = true
+          }
+        }
+        if stale && self.assoc_state == CookieEchoed {
+          self.stale_cookie_errors = self.stale_cookie_errors + 1
+        }
+      }
     }
   }
 
@@ -762,7 +1381,28 @@ pub fn Association::handle_packet(
     match self.recv_t {
       Some(rt) => {
         let sack = rt.build_sack()
-        self.encode_and_queue(self.peer_vtag, [@packet.Chunk::Sack(sack)])
+        if self.assoc_state == ShutdownSent {
+          // RFC 9260 §9.2: while SHUTDOWN-SENT, respond to each received
+          // packet containing DATA chunks with a SHUTDOWN chunk (updated
+          // Cumulative TSN Ack), bundling a SACK for gaps/duplicates, and
+          // restart the T2-shutdown timer.
+          let chunks : Array[@packet.Chunk] = [
+            @packet.Chunk::Shutdown(rt.cum_tsn),
+          ]
+          if stream_errors.length() > 0 {
+            chunks.push(@packet.Chunk::Error(stream_errors))
+          }
+          chunks.push(@packet.Chunk::Sack(sack))
+          self.encode_and_queue(self.peer_vtag, chunks)
+          self.t2_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
+        } else if stream_errors.length() > 0 {
+          self.encode_and_queue(self.peer_vtag, [
+            @packet.Chunk::Error(stream_errors),
+            @packet.Chunk::Sack(sack),
+          ])
+        } else {
+          self.encode_and_queue(self.peer_vtag, [@packet.Chunk::Sack(sack)])
+        }
       }
       None => ()
     }
@@ -824,6 +1464,7 @@ pub fn Association::shutdown(
     raise InvalidState("shutdown() requires Established state")
   }
   self.assoc_state = ShutdownPending
+  self.arm_t5(now_ms)
   self.check_shutdown_drain(now_ms)
 }
 
@@ -837,7 +1478,7 @@ pub fn Association::abort(self : Association, reason : Bytes) -> Unit {
   let (vtag, t_bit) = if self.peer_vtag != 0U {
     (self.peer_vtag, false)
   } else {
-    (self.cfg.local_vtag, true)
+    (self.local_vtag, true)
   }
   let causes : Array[@packet.ErrorCause] = if reason.length() > 0 {
     [{ code: 0x000CU, info: reason, }]
@@ -848,21 +1489,50 @@ pub fn Association::abort(self : Association, reason : Bytes) -> Unit {
   self.assoc_state = Closed
   self.t1_deadline_ms = None
   self.t2_deadline_ms = None
+  self.t5_deadline_ms = None
   self.send_q = None
   self.recv_t = None
 }
 
 ///|
 /// Advances protocol timers: T1-init/T1-cookie, T3-rtx timeout with exponential
-/// RTO backoff, PR-SCTP timed/max-retransmit abandonment + FORWARD_TSN, and
-/// T2-shutdown retransmissions.
+/// RTO backoff, PR-SCTP timed/max-retransmit abandonment + FORWARD_TSN,
+/// T2-shutdown retransmissions, the RFC 9260 §9.2 T5-shutdown-guard, and the
+/// RFC 9260 §16 Max.Init.Retransmits / Association.Max.Retrans failure limits.
 pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
   let events : Array[Event] = []
+  // RFC 9260 §9.2 T5-shutdown-guard: bounds the whole shutdown sequence;
+  // expiry aborts the association (ABORT + COMMUNICATION LOST style event).
+  match self.t5_deadline_ms {
+    Some(deadline) =>
+      if now_ms >= deadline {
+        match self.assoc_state {
+          ShutdownSent | ShutdownAckSent | ShutdownReceived => {
+            self.terminate(
+              "T5-shutdown-guard expired (5 x RTO.Max)", true, events,
+            )
+            return events
+          }
+          _ => self.t5_deadline_ms = None
+        }
+      }
+    None => ()
+  }
   match self.assoc_state {
     CookieWait =>
       match self.t1_deadline_ms {
         Some(deadline) =>
           if now_ms >= deadline {
+            self.t1_retransmits = self.t1_retransmits + 1
+            // RFC 9260 §5.1.4/§16: retransmit until Max.Init.Retransmits is
+            // reached, then mark the peer unreachable (association CLOSED).
+            if self.t1_retransmits >= self.cfg.max_init_retransmits {
+              self.terminate(
+                "T1-init retransmission limit exceeded (Max.Init.Retransmits)", false,
+                events,
+              )
+              return events
+            }
             let next_rto = self.ctrl_rto_ms * 2UL
             self.ctrl_rto_ms = if next_rto > self.cfg.rto_max_ms {
               self.cfg.rto_max_ms
@@ -880,6 +1550,14 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
       match self.t1_deadline_ms {
         Some(deadline) =>
           if now_ms >= deadline {
+            self.t1_retransmits = self.t1_retransmits + 1
+            if self.t1_retransmits >= self.cfg.max_init_retransmits {
+              self.terminate(
+                "T1-cookie retransmission limit exceeded (Max.Init.Retransmits)",
+                false, events,
+              )
+              return events
+            }
             let next_rto = self.ctrl_rto_ms * 2UL
             self.ctrl_rto_ms = if next_rto > self.cfg.rto_max_ms {
               self.cfg.rto_max_ms
@@ -904,7 +1582,20 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
         Some(sq) => {
           sq.check_timed_abandonments(now_ms)
           match sq.t3_deadline_ms {
-            Some(deadline) => if now_ms >= deadline { sq.on_t3_timeout(now_ms) }
+            Some(deadline) =>
+              if now_ms >= deadline {
+                sq.on_t3_timeout(now_ms)
+                // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive T3
+                // timeouts without peer response destroy the TCB. Any SACK
+                // from the peer clears the counter (chaos 12).
+                if sq.timeout_count() >= self.cfg.assoc_max_retransmits {
+                  self.terminate(
+                    "T3-rtx retransmission limit exceeded (Association.Max.Retrans)",
+                    false, events,
+                  )
+                  return events
+                }
+              }
             None => ()
           }
         }
@@ -917,6 +1608,16 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
       match self.t2_deadline_ms {
         Some(deadline) =>
           if now_ms >= deadline {
+            self.t2_retransmits = self.t2_retransmits + 1
+            // RFC 9260 §9.2/§16: limit SHUTDOWN retransmissions to
+            // Association.Max.Retrans, then destroy the TCB.
+            if self.t2_retransmits >= self.cfg.assoc_max_retransmits {
+              self.terminate(
+                "T2-shutdown retransmission limit exceeded (Association.Max.Retrans)",
+                false, events,
+              )
+              return events
+            }
             let next_rto = self.ctrl_rto_ms * 2UL
             self.ctrl_rto_ms = if next_rto > self.cfg.rto_max_ms {
               self.cfg.rto_max_ms
@@ -939,6 +1640,14 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
       match self.t2_deadline_ms {
         Some(deadline) =>
           if now_ms >= deadline {
+            self.t2_retransmits = self.t2_retransmits + 1
+            if self.t2_retransmits >= self.cfg.assoc_max_retransmits {
+              self.terminate(
+                "T2-shutdown retransmission limit exceeded (Association.Max.Retrans)",
+                false, events,
+              )
+              return events
+            }
             let next_rto = self.ctrl_rto_ms * 2UL
             self.ctrl_rto_ms = if next_rto > self.cfg.rto_max_ms {
               self.cfg.rto_max_ms

@@ -105,6 +105,7 @@ pub(all) struct DataChunk {
   unordered : Bool
   beginning : Bool
   ending : Bool
+  immediate : Bool
   payload : Bytes
 }
 
@@ -141,6 +142,8 @@ pub(all) struct InitAckChunk {
   initial_tsn : UInt32
   state_cookie : Bytes
   forward_tsn_supported : Bool
+  has_hostname : Bool
+  unrecognized_params : Array[Bytes]
 }
 
 #derive(Eq, @debug.Debug)
@@ -151,6 +154,8 @@ pub(all) struct InitChunk {
   num_inbound_streams : UInt32
   initial_tsn : UInt32
   forward_tsn_supported : Bool
+  has_hostname : Bool
+  unrecognized_params : Array[Bytes]
 }
 
 #derive(Eq, @debug.Debug)

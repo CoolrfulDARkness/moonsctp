@@ -16,6 +16,8 @@ pub fn decode_packet(BytesView) -> @packet.Packet raise @packet.PacketError
 
 pub fn encode_packet(@packet.Packet) -> Bytes raise @packet.PacketError
 
+pub fn handle_ootb(@association.Config, BytesView, UInt64) -> Bytes? raise @association.AssocError
+
 pub fn new_client(@association.Config) -> @association.Association raise @association.AssocError
 
 pub fn new_server(@association.Config) -> @association.Association raise @association.AssocError

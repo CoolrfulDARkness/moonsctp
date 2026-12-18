@@ -14,6 +14,7 @@ test "facade 1: Castagnoli CRC-32C and packet roundtrip" {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"moonsctp-facade",
       }),
     ],
@@ -133,6 +134,9 @@ test "facade 4: cookie seal/open and graceful 3-way shutdown" {
     in_streams: 8U,
     peer_arwnd: 65536U,
     created_ms: 500UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   }
   let cookie_wire = @moonsctp.seal_cookie(secret, payload)
   let opened = @moonsctp.open_cookie(secret, cookie_wire, 1500UL, 60000UL)

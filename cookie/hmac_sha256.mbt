@@ -138,12 +138,36 @@ pub fn ct_eq(a : Bytes, b : Bytes) -> Bool {
 }
 
 ///|
-/// Signed stateless State Cookie payload (RFC 9260 §5.1.3):
-/// Wire layout (64 bytes):
+/// Signed stateless State Cookie payload (RFC 9260 §5.1.3 / §5.2.2):
+/// Format v1 wire layout (64 bytes):
 /// `local_vtag(4) || peer_vtag(4) || local_tsn(4) || peer_tsn(4) ||
 ///  out_streams(2) || in_streams(2) || peer_arwnd(4) || created_ms(8) ||
 ///  mac_hmac_sha256(32)`
-pub const COOKIE_WIRE_LEN : Int32 = 64
+///
+/// Format v2 wire layout (76 bytes, RFC 9260 §5.2.2 Tie-Tags support):
+/// `local_vtag(4) || peer_vtag(4) || local_tsn(4) || peer_tsn(4) ||
+///  out_streams(2) || in_streams(2) || peer_arwnd(4) || created_ms(8) ||
+///  format_version(4) || local_tie_tag(4) || peer_tie_tag(4) ||
+///  mac_hmac_sha256(32)`
+///
+/// The v2 body keeps the v1 field offsets verbatim in `[0..32)` so legacy
+/// v1 cookies can be parsed with the same reader. `open_cookie` accepts both
+/// lengths: a 64-byte cookie is parsed as v1 (Tie-Tags are absent and treated
+/// as zero, per RFC 9260 §5.2.2 "no previous TCB existed"), while a 76-byte
+/// cookie must carry `format_version == COOKIE_FORMAT_V2`.
+pub const COOKIE_WIRE_LEN_V1 : Int32 = 64
+
+///|
+/// Total wire length of a format v2 State Cookie (44-byte body + 32-byte HMAC).
+pub const COOKIE_WIRE_LEN : Int32 = 76
+
+///|
+/// Current State Cookie format version carried in the v2 body.
+pub const COOKIE_FORMAT_V2 : UInt32 = 2U
+
+///|
+/// Byte offset of the format version field inside the v2 cookie body.
+const COOKIE_BODY_V2_LEN : Int32 = 44
 
 ///|
 #derive(Debug, Eq)
@@ -164,6 +188,9 @@ pub(all) struct CookiePayload {
   in_streams : UInt32
   peer_arwnd : UInt32
   created_ms : UInt64
+  format_version : UInt32
+  local_tie_tag : UInt32
+  peer_tie_tag : UInt32
 }
 
 ///|
@@ -186,9 +213,9 @@ fn read_u32_be(b : Bytes, off : Int32) -> UInt32 {
 }
 
 ///|
-/// Seals a stateless cookie with HMAC-SHA256 under `secret`.
+/// Seals a stateless cookie with HMAC-SHA256 under `secret` (format v2, 76B).
 pub fn seal_cookie(secret : Bytes, payload : CookiePayload) -> Bytes {
-  let body = FixedArray::make(32, b'\x00')
+  let body = FixedArray::make(COOKIE_BODY_V2_LEN, b'\x00')
   write_be32(body, 0, payload.local_vtag)
   write_be32(body, 4, payload.peer_vtag)
   write_be32(body, 8, payload.local_tsn)
@@ -198,32 +225,47 @@ pub fn seal_cookie(secret : Bytes, payload : CookiePayload) -> Bytes {
   write_be32(body, 20, payload.peer_arwnd)
   write_be32(body, 24, (payload.created_ms >> 32).to_uint())
   write_be32(body, 28, (payload.created_ms & 0xFFFFFFFFUL).to_uint())
+  write_be32(body, 32, COOKIE_FORMAT_V2)
+  write_be32(body, 36, payload.local_tie_tag)
+  write_be32(body, 40, payload.peer_tie_tag)
   let body_bytes = Bytes::from_array(body)
   let mac = hmac_sha256(secret, body_bytes)
   let out = FixedArray::make(COOKIE_WIRE_LEN, b'\x00')
-  for i = 0; i < 32; i = i + 1 {
+  for i = 0; i < COOKIE_BODY_V2_LEN; i = i + 1 {
     out[i] = body_bytes[i]
-    out[32 + i] = mac[i]
+  }
+  for i = 0; i < 32; i = i + 1 {
+    out[COOKIE_BODY_V2_LEN + i] = mac[i]
   }
   Bytes::from_array(out)
 }
 
 ///|
-/// Verifies HMAC-SHA256 in constant time and enforces lifetime (`now_ms - created_ms <= lifetime_ms`).
+/// Verifies HMAC-SHA256 in constant time and enforces lifetime
+/// (`now_ms - created_ms <= lifetime_ms`).
+///
+/// Accepts both wire formats (RFC 9260 §5.2.2 backward compatibility):
+/// - 64-byte format v1: parsed with `format_version = 1` and Tie-Tags zero
+///   ("no Tie-Tag in cookie" per Table 12).
+/// - 76-byte format v2: full Tie-Tag support; any other length or an unknown
+///   v2 format version raises `InvalidLength` / `InvalidMac`.
 pub fn open_cookie(
   secret : Bytes,
   cookie : Bytes,
   now_ms : UInt64,
   lifetime_ms : UInt64,
 ) -> CookiePayload raise CookieError {
-  if cookie.length() != COOKIE_WIRE_LEN {
+  let body_len = cookie.length() - 32
+  if cookie.length() != COOKIE_WIRE_LEN && cookie.length() != COOKIE_WIRE_LEN_V1 {
     raise InvalidLength(cookie.length())
   }
-  let body = FixedArray::make(32, b'\x00')
+  let body = FixedArray::make(body_len, b'\x00')
   let mac = FixedArray::make(32, b'\x00')
-  for i = 0; i < 32; i = i + 1 {
+  for i = 0; i < body_len; i = i + 1 {
     body[i] = cookie[i]
-    mac[i] = cookie[32 + i]
+  }
+  for i = 0; i < 32; i = i + 1 {
+    mac[i] = cookie[body_len + i]
   }
   let body_bytes = Bytes::from_array(body)
   let expected = hmac_sha256(secret, body_bytes)
@@ -236,6 +278,15 @@ pub fn open_cookie(
   if now_ms < created_ms || now_ms - created_ms > lifetime_ms {
     raise Expired(created_ms)
   }
+  let format_version = if cookie.length() == COOKIE_WIRE_LEN_V1 {
+    1U
+  } else {
+    let v = read_u32_be(body_bytes, 32)
+    if v != COOKIE_FORMAT_V2 {
+      raise InvalidMac
+    }
+    v
+  }
   {
     local_vtag: read_u32_be(body_bytes, 0),
     peer_vtag: read_u32_be(body_bytes, 4),
@@ -245,5 +296,16 @@ pub fn open_cookie(
     in_streams: read_u16_be(body_bytes, 18),
     peer_arwnd: read_u32_be(body_bytes, 20),
     created_ms,
+    format_version,
+    local_tie_tag: if cookie.length() == COOKIE_WIRE_LEN_V1 {
+      0U
+    } else {
+      read_u32_be(body_bytes, 36)
+    },
+    peer_tie_tag: if cookie.length() == COOKIE_WIRE_LEN_V1 {
+      0U
+    } else {
+      read_u32_be(body_bytes, 40)
+    },
   }
 }

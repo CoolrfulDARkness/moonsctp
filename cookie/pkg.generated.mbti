@@ -6,7 +6,11 @@ import {
 }
 
 // Values
-pub const COOKIE_WIRE_LEN : Int32 = 64
+pub const COOKIE_FORMAT_V2 : UInt32 = 2
+
+pub const COOKIE_WIRE_LEN : Int32 = 76
+
+pub const COOKIE_WIRE_LEN_V1 : Int32 = 64
 
 pub fn ct_eq(Bytes, Bytes) -> Bool
 
@@ -37,6 +41,9 @@ pub(all) struct CookiePayload {
   in_streams : UInt32
   peer_arwnd : UInt32
   created_ms : UInt64
+  format_version : UInt32
+  local_tie_tag : UInt32
+  peer_tie_tag : UInt32
 }
 
 // Type aliases

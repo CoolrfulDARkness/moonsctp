@@ -736,6 +736,9 @@ test "chaos 7: expired-but-tag-matching COOKIE_ECHO retransmission accepted per 
     in_streams: 4U,
     peer_arwnd: 65536U,
     created_ms: 0UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   }
   let stale_cookie = @cookie.seal_cookie(s_cfg.cookie_secret, stale_payload)
   let stale_echo = encode_raw({
@@ -808,6 +811,9 @@ test "chaos 8: COOKIE_ECHO retransmission during ShutdownPending keeps state; la
     in_streams: 4U,
     peer_arwnd: 65536U,
     created_ms: 50UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   }
   let again_cookie = @cookie.seal_cookie(s_cfg.cookie_secret, again_payload)
   let again_echo = encode_raw({
@@ -852,4 +858,725 @@ test "chaos 8: COOKIE_ECHO retransmission during ShutdownPending keeps state; la
   let c_comp_evs = client.handle_packet(comp_pkts[0][:], 180UL)
   assert_eq(c_comp_evs, [@association.Event::Closed])
   assert_eq(client.state(), @association.AssocState::Closed)
+}
+
+///|
+/// chaos 9 (RFC 9260 §5.2.4.1 / Table 12 Action A): endpoint A crashes and
+/// restarts with a NEW Verification Tag and Initial TSN while Z still holds
+/// the old TCB. Z answers the fresh INIT per §5.2.2 (new Initiate Tag +
+/// Tie-Tags) and classifies the echoed cookie as Action A: RESTART event,
+/// TCB rebuilt from the cookie, §7.2.1 initial congestion state, old
+/// incarnation's packets silently dropped, and the new incarnation exchanges
+/// data exactly once in both directions.
+test "chaos 9: peer crash + fresh incarnation restarts the association with Event::Restart" {
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    1000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    2000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  // Original incarnation handshake.
+  let client1 = @association.Association::new_client(c_cfg)
+  let init1 = client1.connect(0UL)
+  let ia1 = @association.Association::process_stateless_init(
+    s_cfg,
+    init1[0][:],
+    5UL,
+  )
+  let _ = client1.handle_packet(ia1[:], 10UL)
+  let ce1 = client1.poll_outbound()
+  let server = @association.Association::new_server(s_cfg)
+  let _ = server.handle_packet(ce1[0][:], 15UL)
+  let ca1 = server.poll_outbound()
+  let _ = client1.handle_packet(ca1[0][:], 20UL)
+  // Grow the server's congestion state beyond the §7.2.1 initial values
+  // (initial cwnd = 4380 for MTU 1200; a full-MTU SACK grows it by 1200).
+  server.send(
+    Bytes::make(1200, b'\x51'),
+    @association.SendOptions::reliable(0U),
+    30UL,
+  )
+  let pre = server.poll_outbound()
+  let _ = client1.handle_packet(pre[0][:], 40UL)
+  let _ = server.handle_packet(client1.poll_outbound()[0][:], 50UL)
+  assert_eq(server.stats().cwnd, 5580)
+
+  // A crashes and returns with a NEW tag (0x44556677) and NEW Initial TSN.
+  let c2_cfg : @association.Config = {
+    ..c_cfg,
+    local_vtag: 0x44556677U,
+    initial_tsn: 5000U,
+  }
+  let client2 = @association.Association::new_client(c2_cfg)
+  let init2 = client2.connect(200UL)
+  // §5.2.2: the TCB-holding server answers with a NEW Initiate Tag and
+  // Tie-Tag-bearing cookie, TCB unchanged.
+  let init_evs = server.handle_packet(init2[0][:], 210UL)
+  assert_eq(init_evs.length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
+  let ia2_pkts = server.poll_outbound()
+  assert_eq(ia2_pkts.length(), 1)
+  let ia2 = @packet.decode_packet(ia2_pkts[0][:]) catch {
+    _ => abort("decode §5.2.2 INIT_ACK failed")
+  }
+  match ia2.chunks[0] {
+    @packet.Chunk::InitAck(ack) => {
+      assert_true(ack.initiate_tag != s_cfg.local_vtag)
+      assert_true(ack.initiate_tag != 0U)
+    }
+    _ => abort("expected INIT_ACK")
+  }
+  let _ = client2.handle_packet(ia2_pkts[0][:], 220UL)
+  assert_eq(client2.state(), @association.AssocState::CookieEchoed)
+  let ce2 = client2.poll_outbound()
+  assert_eq(ce2.length(), 1)
+  // Table 12 Action A (X/X + matching Tie-Tags): RESTART.
+  let restart_evs = server.handle_packet(ce2[0][:], 230UL)
+  assert_eq(restart_evs, [@association.Event::Restart])
+  assert_eq(server.state(), @association.AssocState::Established)
+  // §7.2.1 initial congestion window restored after the restart (4380 for
+  // MTU 1200; ssthresh and flightsize are rebuilt through the same
+  // SendQueue::new initialization).
+  assert_eq(server.stats().cwnd, 4380)
+  let ca2 = server.poll_outbound()
+  assert_eq(ca2.length(), 1)
+  let ca2_pkt = @packet.decode_packet(ca2[0][:]) catch {
+    _ => abort("decode restart COOKIE_ACK failed")
+  }
+  match ca2_pkt.chunks[0] {
+    @packet.Chunk::CookieAck => ()
+    _ => abort("expected COOKIE_ACK")
+  }
+  assert_eq(ca2_pkt.verification_tag, 0x44556677U)
+  let c2_evs = client2.handle_packet(ca2[0][:], 240UL)
+  assert_eq(c2_evs, [@association.Event::Connected])
+  assert_eq(client2.state(), @association.AssocState::Established)
+
+  // The old incarnation's in-flight DATA (VTag = the retired local tag) is
+  // silently discarded after the tag changed.
+  let ghost = encode_raw({
+    src_port: c_cfg.local_port,
+    dst_port: s_cfg.local_port,
+    verification_tag: s_cfg.local_vtag,
+    chunks: [
+      @packet.Chunk::Data({
+        tsn: 1000U,
+        stream_id: 0U,
+        stream_seq: 0U,
+        ppid: 0U,
+        unordered: false,
+        beginning: true,
+        ending: true,
+        immediate: false,
+        payload: b"old-incarnation-ghost",
+      }),
+    ],
+  })
+  let ghost_evs = server.handle_packet(ghost[:], 250UL)
+  assert_eq(ghost_evs.length(), 0)
+  assert_eq(server.poll_outbound().length(), 0)
+
+  // New incarnation: bidirectional delivery, exactly once per direction.
+  client2.send(
+    b"new-epoch-hello",
+    @association.SendOptions::reliable(0U),
+    260UL,
+  )
+  let hello = client2.poll_outbound()
+  assert_eq(hello.length(), 1)
+  let hello_evs = server.handle_packet(hello[0][:], 270UL)
+  assert_eq(hello_evs, [
+    @association.Event::Message({
+      stream_id: 0U,
+      ppid: 0U,
+      unordered: false,
+      payload: b"new-epoch-hello",
+    }),
+  ])
+  let _ = server.poll_outbound()
+  server.send(b"new-epoch-reply", @association.SendOptions::reliable(0U), 280UL)
+  let reply = server.poll_outbound()
+  assert_eq(reply.length(), 1)
+  let reply_evs = client2.handle_packet(reply[0][:], 290UL)
+  assert_eq(reply_evs, [
+    @association.Event::Message({
+      stream_id: 0U,
+      ppid: 0U,
+      unordered: false,
+      payload: b"new-epoch-reply",
+    }),
+  ])
+  assert_eq(server.stats().messages_delivered, 1)
+  assert_eq(client2.stats().messages_delivered, 1)
+}
+
+///|
+/// chaos 10 (RFC 9260 §5.2.1 Item B): two endpoints connect to each other at
+/// the same time. Each endpoint answers the peer's INIT with an INIT ACK
+/// built from its ORIGINAL parameters (state and T1 untouched); the cross
+/// exchanges then converge into a SINGLE association with both endpoints
+/// Established and messages delivered exactly once.
+test "chaos 10: simultaneous connect (Item B collision) converges into one association" {
+  let a_cfg = @association.Config::default_client(
+    6000U,
+    6001U,
+    0xAAAA0001U,
+    3000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let z_cfg = @association.Config::default_client(
+    6001U,
+    6000U,
+    0xBBBB0002U,
+    4000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let a = @association.Association::new_client(a_cfg)
+  let z = @association.Association::new_client(z_cfg)
+  let a_init = a.connect(0UL)
+  let z_init = z.connect(0UL)
+  assert_eq(a.state(), @association.AssocState::CookieWait)
+  assert_eq(z.state(), @association.AssocState::CookieWait)
+
+  // Cross-deliver the INITs: Item B answers with original parameters.
+  let z_evs_init = z.handle_packet(a_init[0][:], 10UL)
+  assert_eq(z_evs_init.length(), 0)
+  assert_eq(z.state(), @association.AssocState::CookieWait)
+  let z_ia = z.poll_outbound()
+  assert_eq(z_ia.length(), 1)
+  let a_evs_init = a.handle_packet(z_init[0][:], 20UL)
+  assert_eq(a_evs_init.length(), 0)
+  assert_eq(a.state(), @association.AssocState::CookieWait)
+  let a_ia = a.poll_outbound()
+  assert_eq(a_ia.length(), 1)
+  // The Item B INIT ACK carries the endpoint's ORIGINAL Initiate Tag.
+  let z_ia_pkt = @packet.decode_packet(z_ia[0][:]) catch {
+    _ => abort("decode z INIT_ACK failed")
+  }
+  match z_ia_pkt.chunks[0] {
+    @packet.Chunk::InitAck(ack) => assert_eq(ack.initiate_tag, z_cfg.local_vtag)
+    _ => abort("expected INIT_ACK")
+  }
+
+  // Each endpoint processes the peer's INIT ACK (its own handshake answer).
+  let _ = a.handle_packet(z_ia[0][:], 30UL)
+  assert_eq(a.state(), @association.AssocState::CookieEchoed)
+  let a_ce = a.poll_outbound()
+  assert_eq(a_ce.length(), 1)
+  let _ = z.handle_packet(a_ia[0][:], 40UL)
+  assert_eq(z.state(), @association.AssocState::CookieEchoed)
+  let z_ce = z.poll_outbound()
+  assert_eq(z_ce.length(), 1)
+
+  // Cross-deliver the COOKIE ECHOs: Table 12 (M/M) -> Action D -> Established.
+  let a_evs = a.handle_packet(z_ce[0][:], 50UL)
+  assert_eq(a_evs, [@association.Event::Connected])
+  assert_eq(a.state(), @association.AssocState::Established)
+  let a_acks = a.poll_outbound()
+  assert_eq(a_acks.length(), 1)
+  let z_evs = z.handle_packet(a_ce[0][:], 60UL)
+  assert_eq(z_evs, [@association.Event::Connected])
+  assert_eq(z.state(), @association.AssocState::Established)
+  let z_acks = z.poll_outbound()
+  assert_eq(z_acks.length(), 1)
+  // Drain the Action D COOKIE ACKs both endpoints emitted.
+  let _ = z.handle_packet(a_acks[0][:], 65UL)
+  let _ = a.handle_packet(z_acks[0][:], 66UL)
+  let _ = a.poll_outbound()
+  let _ = z.poll_outbound()
+
+  // Single association: messages flow in both directions, exactly once.
+  a.send(b"a-to-z-once", @association.SendOptions::reliable(0U), 70UL)
+  let a_data = a.poll_outbound()
+  assert_eq(a_data.length(), 1)
+  let a_data_evs = z.handle_packet(a_data[0][:], 80UL)
+  assert_eq(a_data_evs, [
+    @association.Event::Message({
+      stream_id: 0U,
+      ppid: 0U,
+      unordered: false,
+      payload: b"a-to-z-once",
+    }),
+  ])
+  let z_ack = z.poll_outbound()
+  assert_eq(z_ack.length(), 1)
+  let _ = a.handle_packet(z_ack[0][:], 85UL)
+  let _ = a.poll_outbound()
+  z.send(b"z-to-a-once", @association.SendOptions::reliable(0U), 90UL)
+  let z_data = z.poll_outbound()
+  assert_eq(z_data.length(), 1)
+  let z_data_evs = a.handle_packet(z_data[0][:], 100UL)
+  assert_eq(z_data_evs, [
+    @association.Event::Message({
+      stream_id: 0U,
+      ppid: 0U,
+      unordered: false,
+      payload: b"z-to-a-once",
+    }),
+  ])
+  assert_eq(z.stats().messages_delivered, 1)
+  assert_eq(a.stats().messages_delivered, 1)
+}
+
+///|
+/// chaos 11 (RFC 9260 §5.1.4 / §16 Max.Init.Retransmits): eight consecutive
+/// T1-init timeouts with no peer response terminate the handshake attempt
+/// with an Aborted event and CLOSED state.
+test "chaos 11: eight consecutive T1-init timeouts terminate the association" {
+  let c_cfg : @association.Config = {
+    ..@association.Config::default_client(5000U, 5001U, 0x11223344U, 1000U),
+    rto_initial_ms: 10UL,
+    rto_min_ms: 10UL,
+    rto_max_ms: 1280UL,
+  }
+  let client = @association.Association::new_client(c_cfg)
+  let _ = client.connect(0UL)
+  assert_eq(client.state(), @association.AssocState::CookieWait)
+  // Timeouts 1..7 retransmit the INIT with exponential backoff.
+  let deadlines : Array[UInt64] = [
+    10UL, 30UL, 70UL, 150UL, 310UL, 630UL, 1270UL,
+  ]
+  for i = 0; i < deadlines.length(); i = i + 1 {
+    let evs = client.tick(deadlines[i])
+    assert_eq(evs.length(), 0)
+    assert_eq(client.poll_outbound().length(), 1)
+  }
+  assert_eq(client.stats().retransmissions, 7)
+  // The 8th timeout reaches Max.Init.Retransmits -> automatic termination.
+  let final_evs = client.tick(2550UL)
+  assert_eq(final_evs.length(), 1)
+  match final_evs[0] {
+    @association.Event::Aborted(reason) =>
+      assert_true(reason.contains("Max.Init.Retransmits"))
+    _ => abort("expected Aborted event")
+  }
+  assert_eq(client.state(), @association.AssocState::Closed)
+  assert_eq(client.poll_outbound().length(), 0)
+}
+
+///|
+/// chaos 12 (RFC 9260 §9.2 / §16 Association.Max.Retrans): ten consecutive
+/// T3-rtx timeouts close the association; a single SACK in between clears
+/// the counter and prevents the shutdown.
+test "chaos 12: ten consecutive T3 timeouts close; one SACK resets the counter" {
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let base_c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    3000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    4000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  // Scenario A: 10 consecutive T3 timeouts -> association closes.
+  let c_cfg_a : @association.Config = {
+    ..base_c_cfg,
+    rto_initial_ms: 20UL,
+    rto_min_ms: 20UL,
+    rto_max_ms: 10240UL,
+  }
+  let (client_a, _, _, _) = handshake_with(c_cfg_a, s_cfg)
+  client_a.send(b"blackhole", @association.SendOptions::reliable(0U), 100UL)
+  let _ = client_a.poll_outbound()
+  let t3_deadlines : Array[UInt64] = [
+    120UL, 160UL, 240UL, 400UL, 720UL, 1360UL, 2640UL, 5200UL, 10320UL,
+  ]
+  for i = 0; i < t3_deadlines.length(); i = i + 1 {
+    let evs = client_a.tick(t3_deadlines[i])
+    assert_eq(evs.length(), 0)
+    assert_eq(client_a.state(), @association.AssocState::Established)
+    let _ = client_a.poll_outbound()
+  }
+  let close_evs = client_a.tick(20560UL)
+  assert_eq(close_evs.length(), 1)
+  match close_evs[0] {
+    @association.Event::Aborted(reason) =>
+      assert_true(reason.contains("Association.Max.Retrans"))
+    _ => abort("expected Aborted event")
+  }
+  assert_eq(client_a.state(), @association.AssocState::Closed)
+
+  // Scenario B: one SACK after five timeouts clears the counter.
+  let c_cfg_b : @association.Config = {
+    ..base_c_cfg,
+    rto_initial_ms: 20UL,
+    rto_min_ms: 20UL,
+    rto_max_ms: 10240UL,
+  }
+  let (client_b, server_b, c_cfg_b, s_cfg_b) = handshake_with(c_cfg_b, s_cfg)
+  // Acknowledge the first message at the same clock tick as the send so the
+  // RTT sample is zero and RTO stays at RTO.Initial (20ms) — the T3 deadline
+  // arithmetic below then stays exactly on the listed ticks.
+  client_b.send(b"acked-first", @association.SendOptions::reliable(0U), 100UL)
+  let data = client_b.poll_outbound()
+  let _ = server_b.handle_packet(data[0][:], 100UL)
+  let sack0 = server_b.poll_outbound()
+  let _ = client_b.handle_packet(sack0[0][:], 100UL)
+  // Black-holed message starts the T3 timeout sequence.
+  client_b.send(b"blackhole-2", @association.SendOptions::reliable(0U), 130UL)
+  let _ = client_b.poll_outbound()
+  let deadlines_b : Array[UInt64] = [150UL, 190UL, 270UL, 430UL, 750UL]
+  for i = 0; i < deadlines_b.length(); i = i + 1 {
+    let evs = client_b.tick(deadlines_b[i])
+    assert_eq(evs.length(), 0)
+    assert_eq(client_b.state(), @association.AssocState::Established)
+    let _ = client_b.poll_outbound()
+  }
+  // A single SACK from the peer clears the consecutive-timeout counter
+  // (RFC 9260 §9.2: reception of any packet clears the retransmission count).
+  let reset_sack = encode_raw({
+    src_port: s_cfg_b.local_port,
+    dst_port: c_cfg_b.local_port,
+    verification_tag: c_cfg_b.local_vtag,
+    chunks: [
+      @packet.Chunk::Sack({
+        cum_tsn_ack: 3001U,
+        a_rwnd: 65536U,
+        gap_blocks: [],
+        dup_tsns: [],
+      }),
+    ],
+  })
+  let _ = client_b.handle_packet(reset_sack[:], 760UL)
+  // A fresh black-holed message restarts the T3 sequence from a cleared
+  // counter: five timeouts later the association is still alive (scenario A
+  // reached its limit at the same point in the sequence). The RTO backoff is
+  // NOT reset by the SACK (RFC 9260 §6.3.2 E2 doubles RTO on each expiry and
+  // nothing resets it; only the error counter is cleared) — it stands at
+  // 640 ms after the five pre-reset timeouts, so the post-reset deadlines
+  // continue from 770 + 640 = 1410.
+  client_b.send(b"blackhole-3", @association.SendOptions::reliable(0U), 770UL)
+  let _ = client_b.poll_outbound()
+  let deadlines_b2 : Array[UInt64] = [1410UL, 2690UL, 5250UL, 10370UL, 20610UL]
+  for i = 0; i < deadlines_b2.length(); i = i + 1 {
+    let evs = client_b.tick(deadlines_b2[i])
+    assert_eq(evs.length(), 0)
+    assert_eq(client_b.state(), @association.AssocState::Established)
+    let _ = client_b.poll_outbound()
+  }
+  // Reaching ten consecutive timeouts now finally closes the association:
+  // RTO is capped at RTO.Max (10240 ms) from the 5th post-reset timeout on,
+  // so the remaining deadlines step by exactly 10240 ms.
+  let rest : Array[UInt64] = [30850UL, 41090UL, 51330UL, 61570UL]
+  for i = 0; i < rest.length(); i = i + 1 {
+    let evs = client_b.tick(rest[i])
+    assert_eq(evs.length(), 0)
+    let _ = client_b.poll_outbound()
+  }
+  let close_evs_b = client_b.tick(71810UL)
+  assert_eq(close_evs_b.length(), 1)
+  match close_evs_b[0] {
+    @association.Event::Aborted(reason) =>
+      assert_true(reason.contains("Association.Max.Retrans"))
+    _ => abort("expected Aborted event")
+  }
+  assert_eq(client_b.state(), @association.AssocState::Closed)
+}
+
+///|
+fn handshake_with(
+  c_cfg : @association.Config,
+  s_cfg : @association.Config,
+) -> (
+  @association.Association,
+  @association.Association,
+  @association.Config,
+  @association.Config,
+) raise {
+  let client = @association.Association::new_client(c_cfg)
+  let init_pkts = client.connect(0UL)
+  let init_ack = @association.Association::process_stateless_init(
+    s_cfg,
+    init_pkts[0][:],
+    5UL,
+  )
+  let _ = client.handle_packet(init_ack[:], 10UL)
+  let ce = client.poll_outbound()
+  let server = @association.Association::new_server(s_cfg)
+  let _ = server.handle_packet(ce[0][:], 15UL)
+  let ca = server.poll_outbound()
+  let _ = client.handle_packet(ca[0][:], 20UL)
+  (client, server, c_cfg, s_cfg)
+}
+
+///|
+/// chaos 13 (RFC 9260 §9.2 T5-shutdown-guard): a shutdown that cannot
+/// complete because the peer stopped responding is converged by the
+/// T5-shutdown-guard timer (5 × RTO.Max) — the endpoint aborts the
+/// association with an ABORT chunk and an Aborted event.
+test "chaos 13: T5-shutdown-guard (5 x RTO.Max) aborts a stalled shutdown" {
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let c_cfg : @association.Config = {
+    ..@association.Config::default_client(
+      5000U,
+      5001U,
+      0x11223344U,
+      3000U,
+      num_outbound_streams=4U,
+      num_inbound_streams=4U,
+    ),
+    rto_initial_ms: 20UL,
+    rto_min_ms: 20UL,
+    rto_max_ms: 100UL,
+  }
+  let s_cfg : @association.Config = {
+    ..@association.Config::default_server(
+      5001U,
+      5000U,
+      0xAABBCCDDU,
+      4000U,
+      secret,
+      num_outbound_streams=4U,
+      num_inbound_streams=4U,
+    ),
+    rto_initial_ms: 20UL,
+    rto_min_ms: 20UL,
+    rto_max_ms: 100UL,
+  }
+  let (client, server, _, _) = handshake_with(c_cfg, s_cfg)
+  // Server's data is delivered and acked so the shutdown can drain.
+  server.send(b"drain-me", @association.SendOptions::reliable(0U), 100UL)
+  let data = server.poll_outbound()
+  let _ = client.handle_packet(data[0][:], 110UL)
+  let _ = server.handle_packet(client.poll_outbound()[0][:], 120UL)
+  // Graceful shutdown begins; T5 is armed at 120 + 5 x RTO.Max = 620.
+  server.shutdown(120UL)
+  assert_eq(server.state(), @association.AssocState::ShutdownSent)
+  let _ = server.poll_outbound()
+  // Black hole: the SHUTDOWN chunk (and every retransmission) never reaches
+  // the peer. T2 retransmits a few times while T5 keeps running.
+  let t2_ticks : Array[UInt64] = [140UL, 180UL, 260UL, 360UL, 460UL, 560UL]
+  for i = 0; i < t2_ticks.length(); i = i + 1 {
+    let evs = server.tick(t2_ticks[i])
+    assert_eq(evs.length(), 0)
+    assert_eq(server.state(), @association.AssocState::ShutdownSent)
+    assert_eq(server.poll_outbound().length(), 1)
+  }
+  // T5 (5 x RTO.Max) expires -> ABORT + Aborted event + Closed.
+  let guard_evs = server.tick(620UL)
+  assert_eq(guard_evs.length(), 1)
+  match guard_evs[0] {
+    @association.Event::Aborted(reason) =>
+      assert_true(reason.contains("T5-shutdown-guard"))
+    _ => abort("expected Aborted event from T5 guard")
+  }
+  assert_eq(server.state(), @association.AssocState::Closed)
+  let out = server.poll_outbound()
+  assert_eq(out.length(), 1)
+  let abort_pkt = @packet.decode_packet(out[0][:]) catch {
+    _ => abort("decode T5 ABORT failed")
+  }
+  match abort_pkt.chunks[0] {
+    @packet.Chunk::Abort(t_bit, _) => {
+      assert_false(t_bit)
+      assert_eq(abort_pkt.verification_tag, 0x11223344U)
+    }
+    _ => abort("expected ABORT chunk")
+  }
+}
+
+///|
+/// chaos 14 (RFC 9260 §7.2.1 zero-window probing): while the peer advertises
+/// rwnd == 0, exactly one probe chunk is emitted per exponentially increasing
+/// interval without counting towards any error counter; when the window
+/// reopens, throughput resumes immediately.
+test "chaos 14: zero-window probes back off exponentially and throughput resumes on reopen" {
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let c_cfg : @association.Config = {
+    ..@association.Config::default_client(
+      5000U,
+      5001U,
+      0x11223344U,
+      3000U,
+      num_outbound_streams=4U,
+      num_inbound_streams=4U,
+    ),
+    rto_initial_ms: 20UL,
+    rto_min_ms: 20UL,
+    rto_max_ms: 200UL,
+  }
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    4000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let (client, server, c_cfg2, _) = handshake_with(c_cfg, s_cfg)
+  // Drain the initial queue so nothing is in flight; SACKs are fed at the
+  // send clock tick so RTT samples are zero and RTO stays at 20ms.
+  for i = 0; i < 3; i = i + 1 {
+    client.send(
+      Bytes::make(600, b'\x41'),
+      @association.SendOptions::reliable(0U),
+      100UL,
+    )
+    let pkt = client.poll_outbound()
+    let _ = server.handle_packet(pkt[0][:], 100UL)
+    let sacks = server.poll_outbound()
+    for j = 0; j < sacks.length(); j = j + 1 {
+      let _ = client.handle_packet(sacks[j][:], 100UL)
+    }
+  }
+  // The peer advertises a zero window (hand-crafted SACK).
+  let zero_window_sack = encode_raw({
+    src_port: s_cfg.local_port,
+    dst_port: c_cfg2.local_port,
+    verification_tag: c_cfg2.local_vtag,
+    chunks: [
+      @packet.Chunk::Sack({
+        cum_tsn_ack: 3002U,
+        a_rwnd: 0U,
+        gap_blocks: [],
+        dup_tsns: [],
+      }),
+    ],
+  })
+  let _ = client.handle_packet(zero_window_sack[:], 130UL)
+  // Four fresh messages are now blocked by the zero window; the first probe
+  // is scheduled at 135 + RTO(20) = 155.
+  for i = 0; i < 4; i = i + 1 {
+    client.send(
+      Bytes::make(600, b'\x42'),
+      @association.SendOptions::reliable(0U),
+      135UL,
+    )
+  }
+  assert_eq(client.poll_outbound().length(), 0)
+  // Probes #1..#4 at 155 / 195 / 275 / 435 (RTO, 2xRTO, 4xRTO, 8xRTO gaps);
+  // nothing is emitted between probe deadlines.
+  let quiet_times : Array[UInt64] = [145UL, 175UL, 235UL, 350UL]
+  let probe_times : Array[UInt64] = [155UL, 195UL, 275UL, 435UL]
+  for i = 0; i < probe_times.length(); i = i + 1 {
+    let _ = client.tick(quiet_times[i])
+    assert_eq(client.poll_outbound().length(), 0)
+    let evs = client.tick(probe_times[i])
+    assert_eq(evs.length(), 0)
+    let out = client.poll_outbound()
+    assert_eq(out.length(), 1)
+    let pkt = @packet.decode_packet(out[0][:]) catch {
+      _ => abort("decode probe failed")
+    }
+    match pkt.chunks[0] {
+      @packet.Chunk::Data(dc) =>
+        assert_eq(dc.tsn, 3003U + i.reinterpret_as_uint())
+      _ => abort("expected DATA probe chunk")
+    }
+  }
+  // Probes are plain transmissions — the error counter stays at zero.
+  assert_eq(client.stats().retransmissions, 0)
+  // The window reopens: all probes are acknowledged, throughput resumes.
+  let reopen_sack = encode_raw({
+    src_port: s_cfg.local_port,
+    dst_port: c_cfg2.local_port,
+    verification_tag: c_cfg2.local_vtag,
+    chunks: [
+      @packet.Chunk::Sack({
+        cum_tsn_ack: 3006U,
+        a_rwnd: 65536U,
+        gap_blocks: [],
+        dup_tsns: [],
+      }),
+    ],
+  })
+  let _ = client.handle_packet(reopen_sack[:], 440UL)
+  client.send(b"after-reopen", @association.SendOptions::reliable(0U), 450UL)
+  let resumed = client.poll_outbound()
+  assert_eq(resumed.length(), 1)
+  match
+    (@packet.decode_packet(resumed[0][:]) catch {
+      _ => abort("decode resumed DATA failed")
+    }).chunks[0] {
+    @packet.Chunk::Data(dc) => assert_eq(dc.payload, b"after-reopen")
+    _ => abort("expected DATA chunk after reopen")
+  }
+}
+
+///|
+/// chaos 15 (RFC 9260 §5.2.6): an ERROR chunk with the "Stale Cookie" cause
+/// received while COOKIE-ECHOED is silently discarded (counted internally)
+/// without touching the state or the T1-cookie timer — the pending COOKIE
+/// ACK still completes the handshake.
+test "chaos 15: Stale Cookie ERROR while COOKIE-ECHOED silently discarded, handshake completes" {
+  let secret = b"moonsctp-test-secret-key-32bytes!"
+  let c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    1000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    2000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  )
+  let client = @association.Association::new_client(c_cfg)
+  let init_pkts = client.connect(0UL)
+  let ia = @association.Association::process_stateless_init(
+    s_cfg,
+    init_pkts[0][:],
+    5UL,
+  )
+  let _ = client.handle_packet(ia[:], 10UL)
+  let ce = client.poll_outbound()
+  let server = @association.Association::new_server(s_cfg)
+  let _ = server.handle_packet(ce[0][:], 15UL)
+  // The server's COOKIE ACK stays queued (in-flight) while an old
+  // ERROR(Stale Cookie) arrives at the COOKIE-ECHOED client.
+  assert_eq(client.state(), @association.AssocState::CookieEchoed)
+  let stale_error = encode_raw({
+    src_port: s_cfg.local_port,
+    dst_port: c_cfg.local_port,
+    verification_tag: c_cfg.local_vtag,
+    chunks: [@packet.Chunk::Error([{ code: 3U, info: b"\x00\x00\x00\x00", }])],
+  })
+  let err_evs = client.handle_packet(stale_error[:], 20UL)
+  assert_eq(err_evs.length(), 0)
+  assert_eq(client.poll_outbound().length(), 0)
+  assert_eq(client.state(), @association.AssocState::CookieEchoed)
+  // The T1-cookie timer is untouched: a tick before its deadline emits
+  // nothing; the real COOKIE ACK then completes the handshake.
+  let _ = client.tick(25UL)
+  assert_eq(client.poll_outbound().length(), 0)
+  let ca = server.poll_outbound()
+  assert_eq(ca.length(), 1)
+  let ca_evs = client.handle_packet(ca[0][:], 30UL)
+  assert_eq(ca_evs, [@association.Event::Connected])
+  assert_eq(client.state(), @association.AssocState::Established)
+  // Bidirectional data still flows on the established association.
+  client.send(b"post-stale-error", @association.SendOptions::reliable(0U), 40UL)
+  let data = client.poll_outbound()
+  let data_evs = server.handle_packet(data[0][:], 50UL)
+  assert_eq(data_evs.length(), 1)
 }

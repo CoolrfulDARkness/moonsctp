@@ -79,6 +79,7 @@ test "all 14 RFC 9260 + RFC 3758 SCTP chunk types exact encode/decode round-trip
       unordered: false,
       beginning: true,
       ending: true,
+      immediate: false,
       payload: b"hello sctp!",
     }),
     @packet.Data({
@@ -89,6 +90,7 @@ test "all 14 RFC 9260 + RFC 3758 SCTP chunk types exact encode/decode round-trip
       unordered: true,
       beginning: true,
       ending: false,
+      immediate: false,
       payload: b"X",
     }),
     @packet.Init({
@@ -98,6 +100,8 @@ test "all 14 RFC 9260 + RFC 3758 SCTP chunk types exact encode/decode round-trip
       num_inbound_streams: 64U,
       initial_tsn: 0x01020304U,
       forward_tsn_supported: true,
+      has_hostname: false,
+      unrecognized_params: [],
     }),
     @packet.Init({
       initiate_tag: 0x11223344U,
@@ -106,6 +110,8 @@ test "all 14 RFC 9260 + RFC 3758 SCTP chunk types exact encode/decode round-trip
       num_inbound_streams: 1U,
       initial_tsn: 0U,
       forward_tsn_supported: false,
+      has_hostname: false,
+      unrecognized_params: [],
     }),
     @packet.InitAck({
       initiate_tag: 0xDEADBEEFU,
@@ -115,6 +121,8 @@ test "all 14 RFC 9260 + RFC 3758 SCTP chunk types exact encode/decode round-trip
       initial_tsn: 0xCAFEBABEU,
       state_cookie: b"signed-hmac-cookie-payload-odd-len!",
       forward_tsn_supported: true,
+      has_hostname: false,
+      unrecognized_params: [],
     }),
     @packet.Sack({
       cum_tsn_ack: 1000U,
@@ -174,6 +182,7 @@ test "multi-chunk bundling with 1B/2B/3B unaligned payloads and unpadded final c
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"A", // 1 byte -> 3 pad bytes
       }),
       @packet.Data({
@@ -184,6 +193,7 @@ test "multi-chunk bundling with 1B/2B/3B unaligned payloads and unpadded final c
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"BC", // 2 bytes -> 2 pad bytes
       }),
       @packet.Data({
@@ -194,6 +204,7 @@ test "multi-chunk bundling with 1B/2B/3B unaligned payloads and unpadded final c
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"DEF", // 3 bytes -> 1 pad byte
       }),
       @packet.Sack({
@@ -234,6 +245,8 @@ test "CRC-32C little-endian wire byte order verification and tamper rejection" {
         num_inbound_streams: 10U,
         initial_tsn: 1U,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   }
@@ -312,6 +325,8 @@ test "strict rejection of malformed packets, invalid chunk lengths, bad INIT, an
         num_inbound_streams: 4U,
         initial_tsn: 1U,
         forward_tsn_supported: false,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   })
@@ -336,6 +351,8 @@ test "strict rejection of malformed packets, invalid chunk lengths, bad INIT, an
         num_inbound_streams: 4U,
         initial_tsn: 1U,
         forward_tsn_supported: false,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   })

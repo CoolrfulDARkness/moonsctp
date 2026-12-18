@@ -63,6 +63,7 @@ test "Python -> MoonSCTP: bundled DATA(TSN wrap)+SACK+FORWARD_TSN decode & byte-
       unordered: false,
       beginning: true,
       ending: true,
+      immediate: false,
       payload: expected_p1,
     }),
   )
@@ -76,6 +77,7 @@ test "Python -> MoonSCTP: bundled DATA(TSN wrap)+SACK+FORWARD_TSN decode & byte-
       unordered: true,
       beginning: true,
       ending: true,
+      immediate: false,
       payload: expected_p2,
     }),
   )

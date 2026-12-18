@@ -58,6 +58,9 @@ fn main {
     in_streams: 32U,
     peer_arwnd: 131072U,
     created_ms: 1780272000123UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0x1122334DU,
+    peer_tie_tag: 0x55667789U,
   }
   let cookie_wire = @cookie.seal_cookie(secret, c_payload)
   emit_bytes("COOKIE_SECRET", secret)
@@ -76,6 +79,8 @@ fn main {
         num_inbound_streams: 32U,
         initial_tsn: 0xFFFFFFFEU,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   }
@@ -95,6 +100,8 @@ fn main {
         initial_tsn: 0x10000001U,
         state_cookie: cookie_wire,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   }
@@ -126,6 +133,7 @@ fn main {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"Hello, SCTP!!", // 13 bytes -> requires 3 zero padding bytes
       }),
       @packet.Chunk::Data({
@@ -136,6 +144,7 @@ fn main {
         unordered: true,
         beginning: true,
         ending: false,
+        immediate: false,
         payload: b"FRAG1", // 5 bytes -> requires 3 zero padding bytes
       }),
       @packet.Chunk::Sack({

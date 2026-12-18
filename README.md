@@ -19,12 +19,13 @@
 
 - **源码零外部依赖、零 FFI 绑定、零 `unsafe`、纯 Sans-I/O**：状态机仅消费/产出 `Bytes` 报文与显式 `now_ms : UInt64` 时钟，不耦合任何 OS Socket 或线程模型，无缝适配 `moonbitlang/async`、Wasm 浏览器、边缘网关与确定性仿真测试。（native 产物仅链接 MoonBit 工具链自带标准 runtime，见上方措辞说明。）
 - **高速 4 路切片查表 Castagnoli CRC-32C（`crc32c`）**：严格遵循 RFC 9260 §6.8 / Appendix A 小端校验和，Native 端吞吐高达 **875 MB/s**，Wasm 端 **652 MB/s**。
-- **无状态抗 SYN Flood 4-Way Cookie 握手（`cookie`）**：`process_stateless_init` 在收到合法 `COOKIE_ECHO` 前**零会话内存分配**，64 字节状态 Cookie 由纯 MoonBit HMAC-SHA256 保护、恒定时间验 MAC 并强制过期与防重放校验。
+- **无状态抗 SYN Flood 4-Way Cookie 握手（`cookie`）**：`process_stateless_init` 在收到合法 `COOKIE_ECHO` 前**零会话内存分配**，76 字节 format-v2 状态 Cookie（含 RFC 9260 §5.2.2 Tie-Tags，64B v1 向后兼容）由纯 MoonBit HMAC-SHA256 保护、恒定时间验 MAC 并强制过期与防重放校验。
 - **全部 14 类 Chunk 精确线级编解码（`packet`）**：覆盖 `DATA`, `INIT`（含 `0xC000` Forward-TSN TLV）, `INIT_ACK`（含 `0x0007` Cookie TLV）, `SACK`, `HEARTBEAT`, `HEARTBEAT_ACK`, `ABORT`, `SHUTDOWN`, `SHUTDOWN_ACK`, `ERROR`, `COOKIE_ECHO`, `COOKIE_ACK`, `SHUTDOWN_COMPLETE` 与 `FORWARD_TSN`（`0xC0`），完整实现 RFC 9260 §3.2 未知 Chunk 高 2 位处理与 RFC 1982 32-bit TSN / 16-bit SSN 回绕算术。
 - **多流无队头阻塞 + RFC 3758 PR-SCTP（`association`）**：
   - 每条 `stream_id` 独立维护 `next_ssn` 与 `B`/`E` 分片重组队列，同时支持 `U=1` 无序交付，单流丢包绝不阻塞其他并发流；
   - 三要素完备的 `SACK` 上报（Cumulative TSN + Gap Ack Blocks + Duplicate TSNs，含 64 项工程上限截断保护）、3-dup 快速重传、Jacobson/Karels RTO 指数退避、Slow Start / Congestion Avoidance 拥塞控制；
   - 支持 `Reliable`、`MaxRetransmits(n)`、`TimedMs(ms)` 三种可靠性策略，超限自动放弃分片并发送 `FORWARD_TSN` 即时解锁接收端。
+- **RFC 9260 核心符合性（0.4.0 阶段 A，单路径）**：§5.2.4 Table 12 全判定（Action A 重启重建 TCB + `Event::Restart` / B 同时建连 / C 迟到 Cookie / D 合法重发，未列组合静默丢弃）、§5.2.1 Item B、§5.2.2 Tie-Tags（76B v2 Cookie）、§5.2.3、§5.2.6 Stale Cookie ERROR、§8.4 无状态 `handle_ootb` 矩阵、§9.2 关闭补全 + T5-shutdown-guard、§16 失败上限（`Max.Init.Retransmits=8` / `Association.Max.Retrans=10` / `RTO.Min=1s`）、§6.1 零窗口探测 + Max.Burst=4、§7.2.4 Fast Recovery、§6.7 I 位、§3.3.10.1 无效流 ERROR(cause 1)、§3.2.1/§3.2.2 Unrecognized Parameter(8)。
 
 ---
 
@@ -52,7 +53,7 @@ moon run cmd/main
 4. **15% 丢包 + 乱序 + 重复包混沌仿真**（20/20 多分片无损收敛）与 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**；
 5. 实时安全对抗演练：单比特 CRC-32C 篡改拦截、单比特 HMAC Cookie 篡改拦截、错 VTag 伪造 `ABORT` 静默免疫。
 
-### 3. 运行全量三端测试（60 项，0 警告）
+### 3. 运行全量三端测试（88 项，0 警告）
 ```bash
 moon test --target wasm -d
 moon test --target js -d
@@ -99,10 +100,10 @@ for pkt in client.poll_outbound() {
 
 ## 威胁模型与非目标边界（Threat Model & Non-Goals）
 
-### 已防护的协议与资源安全威胁（由 32 项独立对抗测试覆盖）
+### 已防护的协议与资源安全威胁（由 43 项独立对抗测试覆盖）
 - **线级报文篡改与畸形帧 DoS**：强制小端 Castagnoli CRC-32C 校验、4 字节边界与非零填充校验、RFC 9260 §3.2 未知关键 Chunk 阻断、截断包与非法 Chunk 长度拒绝。
-- **SYN Flood 与 Cookie 伪造/重放/劫持（按 RFC 9260 §5.2.4 区分合法重发与劫持）**：`process_stateless_init` 零会话分配签发 64B HMAC-SHA256 Cookie；`open_cookie` 采用无短路恒定时间 MAC 比对与严格过期校验；已建连状态（非 `Closed`）收到 `COOKIE_ECHO` 时先做与建连路径一致的恒定时间 HMAC/格式校验，再比对 State Cookie 与当前关联的 Verification Tag——**Tag 全匹配即 T1-cookie 合法重发，按 RFC 9260 §5.2.4 Case E / Table 12 Action D 重发 `COOKIE_ACK` 并完整保持关联状态（Cookie 超期但 Tag 匹配仍视为有效，§5.2.4 Case E）；Tag 不匹配（他关联 Cookie、新 VTag 重启尝试）一律抛出 `SecurityViolation` 防会话劫持**；带 FIFO 容量上限（256）的已消费 Cookie 摘要表在 `Closed` 状态防重放建连与防内存泄漏（关联拆除后重放同 Cookie 仍拒绝）；已建连/关闭中收到重复 `COOKIE_ACK` 按 §5.2.5 静默丢弃（`Closed`/`CookieWait` 注入仍拒绝）。
-- **跨会话注入与状态机破坏**：全报文强制校验源/目的端口与 Verification Tag；错 VTag 伪造 `ABORT` 按 RFC 9260 §8.5.1 静默忽略；拒绝指向未来的恶意 SACK（`cum_tsn_ack >= next_tsn`）与过时/倒退 `FORWARD_TSN`。
+- **SYN Flood 与 Cookie 伪造/重放/劫持（RFC 9260 §5.2.4 Table 12 结构化分类）**：`process_stateless_init` 零会话分配签发 76B format-v2 HMAC-SHA256 Cookie（含 §5.2.2 Tie-Tags，64B v1 向后兼容）；`open_cookie` 采用无短路恒定时间 MAC 比对与严格过期校验；已建连状态（非 `Closed`）收到 `COOKIE_ECHO` 时先做与建连路径一致的恒定时间 HMAC/格式校验，再按 **Table 12 结构化分类处置：`M/M` 合法重发（Action D）重答 `COOKIE_ACK` 并完整保持关联（超期但双 Tag 匹配仍视为有效，Case E）；`M/X`/`M/0` 同时建连（Action B）从 Cookie 更新对端 VTag；`X/X`+Tie-Tag 匹配的重启（Action A）按 §5.2.4.1 重建 TCB 并上报 `Event::Restart`；`X/M`+无 Tie-Tag 迟到自有 Cookie（Action C）静默丢弃；未列入 Table 12 的组合（他关联 Cookie、伪造/错配 Tie-Tag 等）一律静默丢弃**——防劫持由「结构化白名单 + 默认静默丢弃」保证，伪造报文既不破坏会话也不产生任何回包；带 FIFO 容量上限（256）的已消费 Cookie 摘要表在 `Closed` 状态防重放建连与防内存泄漏（关联拆除后重放同 Cookie 仍拒绝）；已建连/关闭中收到重复 `COOKIE_ACK` 按 §5.2.5 静默丢弃（`Closed`/`CookieWait` 注入仍拒绝）。
+- **跨会话注入与状态机破坏**：全报文强制校验源/目的端口与 Verification Tag；错 VTag 伪造 `ABORT` 按 RFC 9260 §8.5.1 静默忽略；拒绝指向未来的恶意 SACK（`cum_tsn_ack >= next_tsn`）与过时/倒退 `FORWARD_TSN`；OOTB 包经 §8.4 矩阵处置（ABORT 丢弃 / ERROR 与 COOKIE ACK 丢弃 / 其余回 ABORT(T=1)），伪造者无法从响应区分关联存在性。
 - **接收端 OOM 与窗口溢出攻击**：四层防 OOM DoS 硬上限约束（① 单条重组消息 `max_message_size`；② 全局接收缓冲 `max_recv_buf` 与每流 `MAX_PENDING_ORDERED_PER_STREAM = 128`；③ TSN 前跳 `MAX_TSN_LOOKAHEAD = 4096` 与乱序条目 `MAX_OOO_TSNS = 1024`；④ SACK 上报截断 `MAX_SACK_GAPS/DUPS = 64`），并对 `a_rwnd >= 0x80000000U` 实施饱和钳位避免有符号整型溢出锁死拥塞窗口。
 
 ### 明确非目标（Non-Goals）
@@ -142,7 +143,7 @@ moonsctp/
 ├── crc32c/              # 4 路切片查表 Castagnoli CRC-32C (RFC 9260 §6.8 / Appendix A)
 ├── cookie/              # 纯 MoonBit HMAC-SHA256 无状态抗 SYN Flood 状态 Cookie
 ├── packet/              # 12B 公共头 + 全部 14 类 RFC 9260/3758 Chunk + RFC 1982 序列算术
-├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 8 大混沌网络仿真 + 32 项安全对抗测试
+├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 15 大混沌网络仿真 + 43 项安全对抗测试 + 9 项 RFC 9260 符合性表驱动测试
 ├── web_api/             # 面向浏览器/JS ESM 的纯 MoonBit 实验室导出包 (HOL / PR-SCTP / 红队演练)
 ├── cmd/main/            # 5 阶段一键可运行实景演示 CLI
 ├── bench/               # 12 项三端性能基准套件 (moon bench)
@@ -190,7 +191,7 @@ moonsctp/
 - **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
 - **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
   1. **RFC 官方向量对拍**：RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`0xE3069283`、`0x46DD794E` 等；CRC-32C 算法见 RFC 9260 §6.8 / Appendix A）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
-  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **60/60** 通过，0 警告。
+  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **88/88** 通过，0 警告。
   3. **跨语言独立对拍**：零依赖 `python harness/interop_wire.py` 用 Python 标准库独立实现无表按位 CRC-32C 与 RFC 9260 解包器，双向 **10/10 PASSED**，并对规范重编码做逐字节校验。
   4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。
 - **责任归属**：所有合入改动均经维护者审阅 diff 并通过上述门禁后才进入 `main`；AI 生成的内容不构成任何安全或正确性承诺，最终以测试与对拍结果为准。

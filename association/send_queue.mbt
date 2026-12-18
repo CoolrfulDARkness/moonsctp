@@ -14,6 +14,9 @@ priv struct OutChunk {
   mut last_sent_ms : UInt64
   mut missing_reports : Int32
   mut needs_retransmit : Bool
+  // RFC 9260 §7.2.4 step 5: the chunk was fast retransmitted and is
+  // ineligible for a subsequent Fast Retransmit until T3 re-arms it.
+  mut fast_rtx_done : Bool
 }
 
 ///|
@@ -21,6 +24,10 @@ priv struct OutChunk {
 priv struct FlushBatch {
   chunks : Array[@packet.Chunk]
   retransmitted : Int32
+  // A14 (RFC 9260 §6.7): true when the flush stopped early because the
+  // congestion window / peer rwnd was exhausted — the last DATA chunk is
+  // marked with the I-bit requesting an immediate SACK.
+  window_limited : Bool
 }
 
 ///|
@@ -47,6 +54,16 @@ priv struct SendQueue {
   rto_min_ms : UInt64
   rto_max_ms : UInt64
   mut t3_deadline_ms : UInt64?
+  // RFC 9260 §7.2.4 Fast Recovery exit point (highest outstanding TSN at
+  // FR entry). None when not in Fast Recovery.
+  mut fast_recovery_exit : UInt32?
+  // RFC 9260 §16 Association.Max.Retrans bookkeeping: consecutive T3-rtx
+  // timeouts; cleared by any processed SACK (§9.2 / §6.3.2).
+  mut t3_timeout_count : Int32
+  // RFC 9260 §7.2.1 zero-window probing: exponential-backoff schedule for the
+  // single probe chunk sent while the peer advertises rwnd == 0.
+  mut probe_deadline_ms : UInt64?
+  mut probe_backoff_ms : UInt64
 }
 
 ///|
@@ -66,6 +83,7 @@ fn SendQueue::new(
   max_message_size : Int32,
   peer_rwnd : UInt32,
   rto_initial_ms : UInt64,
+  rto_min_ms : UInt64,
   rto_max_ms : UInt64,
 ) -> SendQueue {
   let count = num_out_streams.reinterpret_as_int()
@@ -73,10 +91,11 @@ fn SendQueue::new(
   for i = 0; i < count; i = i + 1 {
     out_stream_ssn.push(0U)
   }
+  // RFC 9260 §7.2.1 initial congestion window and ssthresh
   let init_cwnd = min_int(4 * mtu, max_int(2 * mtu, 4380))
   let init_ssthresh = max_int(u32_to_i32_sat(peer_rwnd), 4 * mtu)
-  let rto_min = if DEFAULT_RTO_MIN_MS < rto_initial_ms {
-    DEFAULT_RTO_MIN_MS
+  let rto_min = if rto_min_ms < rto_initial_ms {
+    rto_min_ms
   } else {
     rto_initial_ms
   }
@@ -101,6 +120,10 @@ fn SendQueue::new(
     rto_min_ms: rto_min,
     rto_max_ms,
     t3_deadline_ms: None,
+    fast_recovery_exit: None,
+    t3_timeout_count: 0,
+    probe_deadline_ms: None,
+    probe_backoff_ms: rto_initial_ms,
   }
 }
 
@@ -160,6 +183,7 @@ fn SendQueue::enqueue_message(
         unordered: opts.unordered,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"",
       },
       reliability: opts.reliability,
@@ -172,6 +196,7 @@ fn SendQueue::enqueue_message(
       last_sent_ms: 0UL,
       missing_reports: 0,
       needs_retransmit: false,
+      fast_rtx_done: false,
     })
     return
   }
@@ -192,6 +217,7 @@ fn SendQueue::enqueue_message(
         unordered: opts.unordered,
         beginning: offset == 0,
         ending: end == total_len,
+        immediate: false,
         payload: frag_payload,
       },
       reliability: opts.reliability,
@@ -204,6 +230,7 @@ fn SendQueue::enqueue_message(
       last_sent_ms: 0UL,
       missing_reports: 0,
       needs_retransmit: false,
+      fast_rtx_done: false,
     })
     offset = end
   }
@@ -347,6 +374,13 @@ fn SendQueue::update_rto(self : SendQueue, sample_ms : UInt64) -> Unit {
 }
 
 ///|
+/// Returns the number of consecutive T3-rtx timeouts without peer response
+/// (RFC 9260 §16 Association.Max.Retrans enforcement input).
+fn SendQueue::timeout_count(self : SendQueue) -> Int32 {
+  self.t3_timeout_count
+}
+
+///|
 /// Acknowledges all queued chunks up to peer_cum_tsn (e.g., from SHUTDOWN chunk).
 /// Rejects future TSNs >= self.next_tsn to prevent premature pruning of unsent chunks.
 fn SendQueue::ack_up_to(self : SendQueue, cum_tsn : UInt32) -> Unit {
@@ -384,7 +418,10 @@ fn SendQueue::prune_acked(self : SendQueue) -> Unit {
 
 ///|
 /// Processes an incoming SACK chunk: updates cumulative/gap acknowledgements,
-/// triggers 3-missing-report fast retransmit, updates cwnd and RTO.
+/// triggers 3-missing-report fast retransmit with the RFC 9260 §7.2.4 Fast
+/// Recovery state machine, updates cwnd and RTO, clears the consecutive
+/// T3-timeout counter (§9.2), and resets zero-window probing when the window
+/// reopens.
 fn SendQueue::on_sack(
   self : SendQueue,
   sack : @packet.SackChunk,
@@ -395,6 +432,17 @@ fn SendQueue::on_sack(
     return
   }
   self.peer_rwnd = sack.a_rwnd
+
+  // RFC 9260 §9.2 / §6.3.2: reception of a packet from the peer clears the
+  // retransmission error counter.
+  self.t3_timeout_count = 0
+
+  // RFC 9260 §7.2.1: the advertised window reopened — stop zero-window
+  // probing and restore normal (full-throughput) transmission.
+  if sack.a_rwnd > 0U {
+    self.probe_deadline_ms = None
+    self.probe_backoff_ms = self.rto_ms
+  }
 
   let cum_advanced = @packet.tsn_gt(sack.cum_tsn_ack, self.peer_cum_tsn_ack)
   let mut bytes_newly_acked = 0
@@ -469,23 +517,31 @@ fn SendQueue::on_sack(
     }
   }
 
-  // 3. RFC 9260 Section 7.2.4 Fast Retransmit (3 missing reports)
+  // 3. RFC 9260 §7.2.4 Fast Retransmit (3 missing reports, HTNA algorithm).
+  // While in Fast Recovery: no further cwnd reduction (step 6), chunks once
+  // fast retransmitted are ineligible (step 5), and newly-detected missing
+  // chunks are retransmitted immediately ignoring cwnd (step 3).
   let mut fast_rtx_triggered = false
+  let mut hna : UInt32? = None
   match highest_newly_acked {
     Some(hi) => {
+      hna = Some(hi)
       let to_abandon : Array[Int32] = []
       for i = 0; i < self.queue.length(); i = i + 1 {
         let c = self.queue[i]
         if c.sent && !c.acked && !c.abandoned && @packet.tsn_lt(c.chunk.tsn, hi) {
-          c.missing_reports = c.missing_reports + 1
-          if c.missing_reports >= 3 {
-            if SendQueue::should_abandon_on_rtx(c, now_ms) {
-              to_abandon.push(c.msg_id)
-            } else {
-              c.needs_retransmit = true
-              c.in_flight = false
-              c.missing_reports = 0
-              fast_rtx_triggered = true
+          if !c.fast_rtx_done {
+            c.missing_reports = c.missing_reports + 1
+            if c.missing_reports >= 3 {
+              if SendQueue::should_abandon_on_rtx(c, now_ms) {
+                to_abandon.push(c.msg_id)
+              } else {
+                c.needs_retransmit = true
+                c.in_flight = false
+                c.missing_reports = 0
+                c.fast_rtx_done = true
+                fast_rtx_triggered = true
+              }
             }
           }
         }
@@ -495,6 +551,55 @@ fn SendQueue::on_sack(
       }
     }
     None => ()
+  }
+
+  // RFC 9260 §7.2.4: while in Fast Recovery, a SACK chunk that advances the
+  // Cumulative TSN Ack Point increments the miss indications for ALL TSNs
+  // reported missing in the SACK (not only those prior to the HTNA). A third
+  // report re-marks the chunk for the FR-period retransmission (sent ignoring
+  // cwnd) without any further cwnd reduction. Chunks already fast
+  // retransmitted stay ineligible (step 5) until T3 re-arms them.
+  if self.fast_recovery_exit is Some(_) && cum_advanced {
+    // Highest TSN the SACK reports about: the furthest Gap Ack Block end
+    // (TSNs beyond it are unknown to the receiver, not "reported missing").
+    let mut reported_upper : UInt32 = sack.cum_tsn_ack
+    for g = 0; g < sack.gap_blocks.length(); g = g + 1 {
+      let blk = sack.gap_blocks[g]
+      if blk.start == 0U || blk.end < blk.start {
+        continue
+      }
+      let gap_end = sack.cum_tsn_ack + blk.end
+      if @packet.tsn_gt(gap_end, reported_upper) &&
+        @packet.tsn_lt(gap_end, self.next_tsn) {
+        reported_upper = gap_end
+      }
+    }
+    let to_abandon_fr : Array[Int32] = []
+    for i = 0; i < self.queue.length(); i = i + 1 {
+      let c = self.queue[i]
+      if c.sent &&
+        !c.acked &&
+        !c.abandoned &&
+        @packet.tsn_gt(c.chunk.tsn, sack.cum_tsn_ack) &&
+        @packet.tsn_lt(c.chunk.tsn, reported_upper) {
+        if !c.fast_rtx_done {
+          c.missing_reports = c.missing_reports + 1
+          if c.missing_reports >= 3 {
+            if SendQueue::should_abandon_on_rtx(c, now_ms) {
+              to_abandon_fr.push(c.msg_id)
+            } else {
+              c.needs_retransmit = true
+              c.in_flight = false
+              c.missing_reports = 0
+              c.fast_rtx_done = true
+            }
+          }
+        }
+      }
+    }
+    for i = 0; i < to_abandon_fr.length(); i = i + 1 {
+      self.abandon_message(to_abandon_fr[i])
+    }
   }
 
   if cum_advanced {
@@ -507,6 +612,16 @@ fn SendQueue::on_sack(
   self.prune_acked()
   self.recompute_advanced_ack_point()
 
+  // RFC 9260 §7.2.4 step 6: when a SACK acknowledges all TSNs up to and
+  // including the Fast Recovery exit point, Fast Recovery is exited.
+  match self.fast_recovery_exit {
+    Some(exit_tsn) =>
+      if @packet.tsn_ge(self.peer_cum_tsn_ack, exit_tsn) {
+        self.fast_recovery_exit = None
+      }
+    None => ()
+  }
+
   match rtt_sample {
     Some(r) => self.update_rto(r)
     None => ()
@@ -514,24 +629,57 @@ fn SendQueue::on_sack(
 
   // 4. Congestion control (RFC 9260 Section 7.2)
   if fast_rtx_triggered {
-    self.ssthresh = max_int(self.cwnd / 2, 4 * self.mtu)
-    self.cwnd = self.ssthresh
-    self.partial_bytes_acked = 0
+    // RFC 9260 §7.2.4 step 2/6: reduce ssthresh/cwnd only when NOT already
+    // in Fast Recovery; inside FR the window stays untouched.
+    if self.fast_recovery_exit is None {
+      self.ssthresh = max_int(self.cwnd / 2, 4 * self.mtu)
+      self.cwnd = self.ssthresh
+      self.partial_bytes_acked = 0
+      // Step 6: enter Fast Recovery; the exit point is the highest
+      // outstanding TSN at this moment.
+      let mut highest_out : UInt32? = None
+      for i = 0; i < self.queue.length(); i = i + 1 {
+        let c = self.queue[i]
+        if c.sent && !c.acked && !c.abandoned {
+          highest_out = match highest_out {
+            None => Some(c.chunk.tsn)
+            Some(prev) =>
+              if @packet.tsn_gt(c.chunk.tsn, prev) {
+                Some(c.chunk.tsn)
+              } else {
+                Some(prev)
+              }
+          }
+        }
+      }
+      self.fast_recovery_exit = match highest_out {
+        Some(t) => Some(t)
+        None => hna
+      }
+    }
   } else if bytes_newly_acked > 0 && cum_advanced {
-    if self.cwnd <= self.ssthresh {
-      // Slow Start
-      self.cwnd = self.cwnd + min_int(bytes_newly_acked, self.mtu)
-    } else {
-      // Congestion Avoidance
-      self.partial_bytes_acked = self.partial_bytes_acked + bytes_newly_acked
-      if self.partial_bytes_acked >= self.cwnd {
-        self.partial_bytes_acked = self.partial_bytes_acked - self.cwnd
-        self.cwnd = self.cwnd + self.mtu
+    // RFC 9260 §7.2.4: while in Fast Recovery the ssthresh and cwnd stay
+    // frozen; normal §7.2.1/§7.2.2 growth resumes only after Fast Recovery
+    // exits (cumulative ack passes the exit point).
+    if self.fast_recovery_exit is None {
+      if self.cwnd <= self.ssthresh {
+        // Slow Start
+        self.cwnd = self.cwnd + min_int(bytes_newly_acked, self.mtu)
+      } else {
+        // Congestion Avoidance
+        self.partial_bytes_acked = self.partial_bytes_acked + bytes_newly_acked
+        if self.partial_bytes_acked >= self.cwnd {
+          self.partial_bytes_acked = self.partial_bytes_acked - self.cwnd
+          self.cwnd = self.cwnd + self.mtu
+        }
       }
     }
   }
 
-  if self.queue.length() > 0 && cum_advanced {
+  // RFC 9260 §6.3.2: restart T3-rtx only when unacked data is still in
+  // flight — a SACK that drains everything (or leaves only zero-window
+  // blocked fresh data) must not keep T3 running.
+  if self.flight_bytes() > 0 && cum_advanced {
     self.t3_deadline_ms = Some(now_ms + self.rto_ms)
   }
 }
@@ -539,7 +687,12 @@ fn SendQueue::on_sack(
 ///|
 /// Handles T3-rtx timeout: exponential RTO backoff, cwnd collapse to 1 MTU,
 /// PR-SCTP abandonment checks, and marking unacked chunks for retransmission.
+/// A T3 timeout terminates Fast Recovery (RFC 9260 §7.2.4) and re-arms the
+/// fast-retransmit ineligibility markers, and increments the consecutive
+/// timeout counter used by Association.Max.Retrans enforcement (§9.2 / §16).
 fn SendQueue::on_t3_timeout(self : SendQueue, now_ms : UInt64) -> Unit {
+  self.t3_timeout_count = self.t3_timeout_count + 1
+  self.fast_recovery_exit = None
   let next_rto = self.rto_ms * 2UL
   self.rto_ms = if next_rto > self.rto_max_ms {
     self.rto_max_ms
@@ -560,6 +713,8 @@ fn SendQueue::on_t3_timeout(self : SendQueue, now_ms : UInt64) -> Unit {
         c.needs_retransmit = true
         c.in_flight = false
         c.missing_reports = 0
+        // T3 retransmission re-arms fast-retransmit eligibility (§7.2.4).
+        c.fast_rtx_done = false
       }
     }
   }
@@ -572,18 +727,23 @@ fn SendQueue::on_t3_timeout(self : SendQueue, now_ms : UInt64) -> Unit {
     self.forward_tsn_dirty = true
   }
 
-  if self.queue.length() > 0 {
-    self.t3_deadline_ms = Some(now_ms + self.rto_ms)
-  } else {
-    self.t3_deadline_ms = None
-  }
+  // After a T3 timeout the marked chunks leave the in-flight accounting
+  // (they are re-sent by the next flush, which re-arms T3); nothing stays
+  // in flight right now, so T3 is disarmed here.
+  self.t3_deadline_ms = None
 }
 
 ///|
-/// Collects eligible outbound FORWARD_TSN and DATA chunks respecting cwnd and peer_rwnd.
+/// Collects eligible outbound FORWARD_TSN and DATA chunks respecting cwnd and
+/// peer_rwnd, the RFC 9260 §16 Max.Burst=4 clamp, Fast Recovery
+/// (§7.2.4: cwnd-ignoring retransmission while FR is active), and
+/// zero-window probing (§7.2.1).
 fn SendQueue::collect_outbound(self : SendQueue, now_ms : UInt64) -> FlushBatch {
   let chunks : Array[@packet.Chunk] = []
   let mut retransmitted = 0
+  let mut data_sent = 0
+  let mut window_limited = false
+  let in_fast_recovery = self.fast_recovery_exit is Some(_)
 
   self.check_timed_abandonments(now_ms)
 
@@ -603,12 +763,15 @@ fn SendQueue::collect_outbound(self : SendQueue, now_ms : UInt64) -> FlushBatch 
   let mut flight = self.flight_bytes()
   let rwnd_limit = u32_to_i32_sat(self.peer_rwnd)
 
-  // 1. Retransmissions first
+  // 1. Retransmissions first. While Fast Recovery is active the sender
+  //    retransmits the marked missing chunks immediately ignoring cwnd
+  //    (RFC 9260 §7.2.4 step 3: "the sender SHOULD ignore the value of cwnd").
   for i = 0; i < self.queue.length(); i = i + 1 {
     let c = self.queue[i]
     if c.needs_retransmit && !c.acked && !c.abandoned {
       let sz = max_int(1, c.chunk.payload.length())
-      if flight == 0 || flight + sz <= self.cwnd {
+      if (flight == 0 || flight + sz <= self.cwnd || in_fast_recovery) &&
+        data_sent < DEFAULT_MAX_BURST {
         c.needs_retransmit = false
         c.in_flight = true
         c.sent = true
@@ -616,33 +779,124 @@ fn SendQueue::collect_outbound(self : SendQueue, now_ms : UInt64) -> FlushBatch 
         c.last_sent_ms = now_ms
         flight = flight + sz
         retransmitted = retransmitted + 1
+        data_sent = data_sent + 1
         chunks.push(@packet.Chunk::Data(c.chunk))
+      } else {
+        window_limited = true
       }
     }
   }
 
-  // 2. Fresh unsent DATA chunks within min(cwnd, peer_rwnd)
+  // 2. Fresh unsent DATA chunks within min(cwnd, peer_rwnd). A zero peer
+  //    window blocks fresh data entirely; RFC 9260 §7.2.1 zero-window
+  //    probing below then transmits one probe chunk per exponential interval.
   for i = 0; i < self.queue.length(); i = i + 1 {
     let c = self.queue[i]
     if !c.sent && !c.acked && !c.abandoned {
       let sz = max_int(1, c.chunk.payload.length())
       let effective_wnd = min_int(self.cwnd, rwnd_limit)
-      if flight == 0 || flight + sz <= effective_wnd {
+      if effective_wnd > 0 &&
+        (flight == 0 || flight + sz <= effective_wnd) &&
+        data_sent < DEFAULT_MAX_BURST {
         c.sent = true
         c.in_flight = true
         c.tx_count = 1
         c.last_sent_ms = now_ms
         flight = flight + sz
+        data_sent = data_sent + 1
         chunks.push(@packet.Chunk::Data(c.chunk))
       } else {
+        window_limited = true
         break
       }
     }
   }
 
-  if chunks.length() > 0 && self.t3_deadline_ms is None {
+  // 3. Zero-window probe (RFC 9260 §7.2.1): one chunk per exponentially
+  //    increasing interval while the peer advertises rwnd == 0. Probes are
+  //    plain first transmissions — they never count towards error counters.
+  if rwnd_limit == 0 {
+    // The probe targets the FIRST unacked chunk (sent or unsent).
+    let mut has_probe_target = false
+    for i = 0; i < self.queue.length(); i = i + 1 {
+      let c = self.queue[i]
+      if !c.acked && !c.abandoned {
+        has_probe_target = true
+        break
+      }
+    }
+    if has_probe_target {
+      match self.probe_deadline_ms {
+        None => {
+          self.probe_backoff_ms = self.rto_ms
+          self.probe_deadline_ms = Some(now_ms + self.probe_backoff_ms)
+        }
+        Some(d) =>
+          if now_ms >= d {
+            // Probe target (RFC 9260 §6.1 rule A): the probe walks forward
+            // through the queue — each interval transmits the next not-yet-
+            // transmitted chunk as the probe so probed TSNs line up with the
+            // normal DATA stream (a reopened window acknowledges them in
+            // order). When every queued chunk has already been probed, the
+            // first still-unacknowledged chunk is re-probed (persist style).
+            // Probe activity never counts towards the retransmission error
+            // counters.
+            let mut target : OutChunk? = None
+            for i = 0; i < self.queue.length(); i = i + 1 {
+              let c = self.queue[i]
+              if !c.acked && !c.abandoned && !c.sent {
+                target = Some(c)
+                break
+              }
+            }
+            if target is None {
+              for i = 0; i < self.queue.length(); i = i + 1 {
+                let c = self.queue[i]
+                if !c.acked && !c.abandoned {
+                  target = Some(c)
+                  break
+                }
+              }
+            }
+            match target {
+              Some(c) => {
+                if !c.sent {
+                  c.sent = true
+                  c.in_flight = true
+                  c.tx_count = 1
+                } else {
+                  c.in_flight = true
+                  c.tx_count = c.tx_count + 1
+                }
+                c.last_sent_ms = now_ms
+                chunks.push(@packet.Chunk::Data(c.chunk))
+                let next_backoff = self.probe_backoff_ms * 2UL
+                self.probe_backoff_ms = if next_backoff > self.rto_max_ms {
+                  self.rto_max_ms
+                } else {
+                  next_backoff
+                }
+                self.probe_deadline_ms = Some(now_ms + self.probe_backoff_ms)
+              }
+              None => ()
+            }
+          }
+      }
+    }
+  } else {
+    // Window open again — stop probing and restore throughput immediately.
+    self.probe_deadline_ms = None
+    self.probe_backoff_ms = self.rto_ms
+  }
+
+  // T3-rtx arming: only for real data emissions while the peer window is
+  // open (zero-window probing runs on its own exponential schedule), or for
+  // genuine retransmissions of in-flight data.
+  if chunks.length() > 0 &&
+    self.t3_deadline_ms is None &&
+    (rwnd_limit > 0 || retransmitted > 0) {
     self.t3_deadline_ms = Some(now_ms + self.rto_ms)
   }
 
-  { chunks, retransmitted, }
+  { chunks, retransmitted, window_limited, }
 }

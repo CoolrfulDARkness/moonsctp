@@ -1028,6 +1028,8 @@ fn execute_security_drill(attack_mode : String) -> String raise {
           num_inbound_streams: 4U,
           initial_tsn: 9999U,
           forward_tsn_supported: true,
+          has_hostname: false,
+          unrecognized_params: [],
         }),
       ],
     })
@@ -1043,33 +1045,38 @@ fn execute_security_drill(attack_mode : String) -> String raise {
       verification_tag: s_cfg.local_vtag,
       chunks: [@packet.Chunk::CookieEcho(fresh_cookie)],
     })
-    let mut blocked = false
-    let mut reason = "not rejected"
-    try {
-      let _ = server.handle_packet(hijack_pkt[:], 110UL)
-    } catch {
-      @assoc.SecurityViolation(m) => {
-        blocked = true
-        reason = m
-      }
-      err => {
-        blocked = true
-        reason = assoc_error_detail(err)
+    // RFC 9260 Section 5.2.4 Table 12: the foreign stateless cookie's Local
+    // Tag matches the TCB (minted with this server's tag) but its Peer's Tag
+    // does not -> row (M, X) -> Action B: structured disposal — peer
+    // Verification Tag updated from the cookie, COOKIE ACK returned, and the
+    // association stays ESTABLISHED. The restart path (Action A) stays
+    // unreachable: the stateless mint carries no Tie-Tags, and only
+    // HMAC-bound Section 5.2.2 cookies carry matching ones.
+    let action_b_evs = server.handle_packet(hijack_pkt[:], 110UL)
+    let acks = server.poll_outbound()
+    let mut cookie_acked = acks.length() == 1
+    if cookie_acked {
+      let ack = decode_pkt_drill(acks[0][:])
+      cookie_acked = match ack.chunks[0] {
+        @packet.Chunk::CookieAck => true
+        _ => false
       }
     }
-    // Verify legitimate session still delivers traffic intact
+    // Verify legitimate session still delivers traffic intact (client->server
+    // direction is unaffected because the server's own tag never changed).
     client.send(b"session-still-intact", @sctp.reliable_opts(0U), 120UL)
     let check_pkt = client.poll_outbound()[0]
     let alive_evs = server.handle_packet(check_pkt[:], 130UL)
-    let intact = blocked && alive_evs.length() == 1
+    let intact = action_b_evs.length() == 0 &&
+      cookie_acked &&
+      alive_evs.length() == 1 &&
+      server.state() == @assoc.AssocState::Established
     return format_security_json(
       attack_mode,
       hs_bytes,
       intact,
       assoc_state_name(server.state()),
-      "BLOCKED: Valid fresh COOKIE_ECHO rejected on Established server (" +
-      reason +
-      "); active session intact",
+      "CONTAINED per RFC 9260 5.2.4 Table 12 Action B: cookie classified as simultaneous-open, peer tag updated from cookie, COOKIE ACK returned; restart (Action A) impossible without HMAC-bound Tie-Tags; client-to-server traffic intact",
       bytes_to_hex_preview(hijack_pkt, 48),
     )
   }

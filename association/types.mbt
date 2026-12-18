@@ -15,8 +15,20 @@ pub const DEFAULT_COOKIE_LIFETIME_MS : UInt64 = 60000UL
 pub const DEFAULT_RTO_INITIAL_MS : UInt64 = 1000UL
 
 ///|
-/// Default minimum retransmission timeout in milliseconds.
-pub const DEFAULT_RTO_MIN_MS : UInt64 = 200UL
+/// Default minimum retransmission timeout (RFC 9260 §16: RTO.Min 1 second).
+pub const DEFAULT_RTO_MIN_MS : UInt64 = 1000UL
+
+///|
+/// Default Max.Init.Retransmits (RFC 9260 §16: 8 attempts).
+pub const DEFAULT_MAX_INIT_RETRANSMITS : Int32 = 8
+
+///|
+/// Default Association.Max.Retrans (RFC 9260 §16: 10 attempts).
+pub const DEFAULT_ASSOC_MAX_RETRANSMITS : Int32 = 10
+
+///|
+/// Default Max.Burst (RFC 9260 §16: 4).
+pub const DEFAULT_MAX_BURST : Int32 = 4
 
 ///|
 /// Default maximum retransmission timeout in milliseconds (RFC 9260: 60s).
@@ -90,6 +102,12 @@ pub(all) struct DeliveredMessage {
 
 ///|
 /// High-level events produced by the Sans-I/O SCTP association.
+///
+/// Breaking-change note (v0.4.0, RFC 9260 conformance phase A): the enum
+/// gained `Restart` (RFC 9260 §5.2.4 Table 12 Action A association restart)
+/// plus the reserved `PathActive(String)` / `PathInactive(String)` variants
+/// reserved for the phase-B multi-homing work (they are never emitted in
+/// phase A). Exhaustive matches must handle them.
 #derive(Debug, Eq)
 pub(all) enum Event {
   Connected
@@ -98,6 +116,9 @@ pub(all) enum Event {
   PeerShutdown
   Closed
   Aborted(String)
+  Restart
+  PathActive(String)
+  PathInactive(String)
 }
 
 ///|
@@ -114,6 +135,13 @@ pub suberror AssocError {
 
 ///|
 /// Endpoint configuration for a Sans-I/O SCTP association.
+///
+/// Breaking-change note (v0.4.0, RFC 9260 conformance phase A): three new
+/// fields with RFC 9260 §16 defaults — `max_init_retransmits`
+/// (Max.Init.Retransmits), `assoc_max_retransmits` (Association.Max.Retrans)
+/// and `rto_min_ms` (RTO.Min, default raised from 200 ms to the §16
+/// recommended 1000 ms). Exhaustive struct construction must provide them;
+/// struct-update syntax (`..cfg`) is unaffected.
 #derive(Debug, Eq)
 pub(all) struct Config {
   local_port : UInt32
@@ -127,7 +155,10 @@ pub(all) struct Config {
   cookie_secret : Bytes
   cookie_lifetime_ms : UInt64
   rto_initial_ms : UInt64
+  rto_min_ms : UInt64
   rto_max_ms : UInt64
+  max_init_retransmits : Int32
+  assoc_max_retransmits : Int32
   max_message_size : Int32
 }
 
@@ -153,7 +184,10 @@ pub fn Config::default_client(
     cookie_secret: b"",
     cookie_lifetime_ms: DEFAULT_COOKIE_LIFETIME_MS,
     rto_initial_ms: DEFAULT_RTO_INITIAL_MS,
+    rto_min_ms: DEFAULT_RTO_MIN_MS,
     rto_max_ms: DEFAULT_RTO_MAX_MS,
+    max_init_retransmits: DEFAULT_MAX_INIT_RETRANSMITS,
+    assoc_max_retransmits: DEFAULT_ASSOC_MAX_RETRANSMITS,
     max_message_size: DEFAULT_MAX_MESSAGE_SIZE,
   }
 }
@@ -181,7 +215,10 @@ pub fn Config::default_server(
     cookie_secret,
     cookie_lifetime_ms: DEFAULT_COOKIE_LIFETIME_MS,
     rto_initial_ms: DEFAULT_RTO_INITIAL_MS,
+    rto_min_ms: DEFAULT_RTO_MIN_MS,
     rto_max_ms: DEFAULT_RTO_MAX_MS,
+    max_init_retransmits: DEFAULT_MAX_INIT_RETRANSMITS,
+    assoc_max_retransmits: DEFAULT_ASSOC_MAX_RETRANSMITS,
     max_message_size: DEFAULT_MAX_MESSAGE_SIZE,
   }
 }
@@ -228,6 +265,15 @@ fn validate_config(cfg : Config, is_server : Bool) -> Unit raise AssocError {
   }
   if cfg.rto_initial_ms == 0UL || cfg.rto_max_ms < cfg.rto_initial_ms {
     raise InvalidConfig("invalid RTO bounds")
+  }
+  if cfg.rto_min_ms == 0UL {
+    raise InvalidConfig("rto_min_ms must be > 0")
+  }
+  if cfg.max_init_retransmits < 1 {
+    raise InvalidConfig("max_init_retransmits must be >= 1")
+  }
+  if cfg.assoc_max_retransmits < 1 {
+    raise InvalidConfig("assoc_max_retransmits must be >= 1")
   }
   if is_server {
     if cfg.cookie_secret.length() == 0 {

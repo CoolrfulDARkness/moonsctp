@@ -82,8 +82,8 @@ test "adv 01: corrupted CRC-32C single bit flip rejected with SecurityViolation"
 }
 
 ///|
-test "adv 02: spoofed non-zero Verification Tag on DATA rejected" {
-  let (_, server, c_cfg, s_cfg) = adv_establish()
+test "adv 02: spoofed non-zero Verification Tag on DATA silently discarded per RFC 9260 8.5" {
+  let (client, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
     src_port: c_cfg.local_port,
     dst_port: s_cfg.local_port,
@@ -97,23 +97,28 @@ test "adv 02: spoofed non-zero Verification Tag on DATA rejected" {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"spoofed",
       }),
     ],
   })
-  let mut caught = false
-  try {
-    let _ = server.handle_packet(forged[:], 100UL)
-  } catch {
-    @association.SecurityViolation(_) => caught = true
-    _ => ()
-  }
-  assert_true(caught)
+  // RFC 9260 Section 8.5: a packet whose Verification Tag does not match the
+  // receiver's own tag MUST be silently discarded — no error feedback that a
+  // blind attacker could use for probing.
+  let evs = server.handle_packet(forged[:], 100UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(server.poll_outbound().length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
+  // The association remains fully functional after the discarded spoof.
+  client.send(b"still-alive", @association.SendOptions::reliable(0U), 110UL)
+  let pkts = client.poll_outbound()
+  let ev2 = server.handle_packet(pkts[0][:], 120UL)
+  assert_eq(ev2.length(), 1)
 }
 
 ///|
-test "adv 03: zero Verification Tag on DATA rejected" {
-  let (_, server, c_cfg, s_cfg) = adv_establish()
+test "adv 03: zero Verification Tag on DATA silently discarded per RFC 9260 8.5" {
+  let (client, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
     src_port: c_cfg.local_port,
     dst_port: s_cfg.local_port,
@@ -127,23 +132,23 @@ test "adv 03: zero Verification Tag on DATA rejected" {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"zero-vtag-data",
       }),
     ],
   })
-  let mut caught = false
-  try {
-    let _ = server.handle_packet(forged[:], 100UL)
-  } catch {
-    @association.SecurityViolation(_) => caught = true
-    _ => ()
-  }
-  assert_true(caught)
+  let evs = server.handle_packet(forged[:], 100UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(server.poll_outbound().length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
+  client.send(b"still-alive", @association.SendOptions::reliable(0U), 110UL)
+  let pkts = client.poll_outbound()
+  assert_eq(server.handle_packet(pkts[0][:], 120UL).length(), 1)
 }
 
 ///|
-test "adv 04: zero Verification Tag on SACK rejected" {
-  let (client, _, c_cfg, s_cfg) = adv_establish()
+test "adv 04: zero Verification Tag on SACK silently discarded per RFC 9260 8.5" {
+  let (client, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
     src_port: s_cfg.local_port,
     dst_port: c_cfg.local_port,
@@ -157,18 +162,22 @@ test "adv 04: zero Verification Tag on SACK rejected" {
       }),
     ],
   })
-  let mut caught = false
-  try {
-    let _ = client.handle_packet(forged[:], 100UL)
-  } catch {
-    @association.SecurityViolation(_) => caught = true
-    _ => ()
-  }
-  assert_true(caught)
+  let evs = client.handle_packet(forged[:], 100UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(client.poll_outbound().length(), 0)
+  assert_eq(client.state(), @association.AssocState::Established)
+  // A legitimate round trip afterwards still works: DATA is delivered and
+  // the SACK returns cleanly.
+  client.send(b"post-spoof", @association.SendOptions::reliable(0U), 110UL)
+  let pkts = client.poll_outbound()
+  assert_eq(pkts.length(), 1)
+  let ev2 = server.handle_packet(pkts[0][:], 120UL)
+  assert_eq(ev2.length(), 1)
+  let _ = server.poll_outbound()
 }
 
 ///|
-test "adv 05: zero Verification Tag on SHUTDOWN rejected" {
+test "adv 05: zero Verification Tag on SHUTDOWN silently discarded per RFC 9260 8.5" {
   let (_, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
     src_port: c_cfg.local_port,
@@ -176,14 +185,10 @@ test "adv 05: zero Verification Tag on SHUTDOWN rejected" {
     verification_tag: 0U,
     chunks: [@packet.Chunk::Shutdown(1999U)],
   })
-  let mut caught = false
-  try {
-    let _ = server.handle_packet(forged[:], 100UL)
-  } catch {
-    @association.SecurityViolation(_) => caught = true
-    _ => ()
-  }
-  assert_true(caught)
+  let evs = server.handle_packet(forged[:], 100UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(server.poll_outbound().length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
 }
 
 ///|
@@ -353,6 +358,8 @@ test "adv 10: stateless SYN flood defense handles 100 forged INITs with zero ses
           num_inbound_streams: 4U,
           initial_tsn: (i * 100).reinterpret_as_uint(),
           forward_tsn_supported: true,
+          has_hostname: false,
+          unrecognized_params: [],
         }),
       ],
     })
@@ -388,6 +395,8 @@ test "adv 11: INIT with zero initiate_tag rejected" {
         num_inbound_streams: 4U,
         initial_tsn: 1U,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   })
@@ -421,6 +430,8 @@ test "adv 12: INIT with zero stream counts rejected" {
         num_inbound_streams: 4U,
         initial_tsn: 1U,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   })
@@ -454,6 +465,8 @@ test "adv 13: INIT with non-zero Verification Tag rejected" {
         num_inbound_streams: 4U,
         initial_tsn: 1U,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   })
@@ -488,6 +501,7 @@ test "adv 14: premature DATA injected before handshake rejected" {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"early-data",
       }),
     ],
@@ -526,24 +540,23 @@ test "adv 15: premature COOKIE_ACK injected in CookieWait rejected" {
 }
 
 ///|
-test "adv 16: premature SHUTDOWN injected before Established rejected" {
+test "adv 16: premature SHUTDOWN injected in CookieWait silently discarded per RFC 9260 9.2" {
   let (c_cfg, s_cfg) = adv_configs()
   let client = @association.Association::new_client(c_cfg)
   let _ = client.connect(0UL)
+  assert_eq(client.state(), @association.AssocState::CookieWait)
   let early_sd = encode_raw({
     src_port: s_cfg.local_port,
     dst_port: c_cfg.local_port,
     verification_tag: c_cfg.local_vtag,
     chunks: [@packet.Chunk::Shutdown(0U)],
   })
-  let mut caught = false
-  try {
-    let _ = client.handle_packet(early_sd[:], 10UL)
-  } catch {
-    @association.SecurityViolation(_) => caught = true
-    _ => ()
-  }
-  assert_true(caught)
+  // RFC 9260 Section 9.2: a SHUTDOWN chunk arriving while the handshake is
+  // still in progress (embryonic TCB) is silently discarded — there is no
+  // established association to shut down, and the handshake continues.
+  let evs = client.handle_packet(early_sd[:], 10UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(client.poll_outbound().length(), 0)
   assert_eq(client.state(), @association.AssocState::CookieWait)
 }
 
@@ -631,6 +644,7 @@ test "adv 19: anti-OOM max_message_size enforced on both send and fragmented rec
         unordered: false,
         beginning: true,
         ending: false,
+        immediate: false,
         payload: frag_payload,
       }),
     ],
@@ -648,6 +662,7 @@ test "adv 19: anti-OOM max_message_size enforced on both send and fragmented rec
         unordered: false,
         beginning: false,
         ending: false,
+        immediate: false,
         payload: frag_payload,
       }),
     ],
@@ -665,6 +680,7 @@ test "adv 19: anti-OOM max_message_size enforced on both send and fragmented rec
         unordered: false,
         beginning: false,
         ending: true,
+        immediate: false,
         payload: frag_payload,
       }),
     ],
@@ -717,7 +733,7 @@ test "adv 20: unknown critical chunk type rejected with PacketError" {
 }
 
 ///|
-test "adv 21: out-of-range Stream ID rejected on both send and receive" {
+test "adv 21: out-of-range Stream ID rejected on send; receive acknowledged with ERROR(cause 1)" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
   let mut send_err = false
   client.send(b"bad-stream", @association.SendOptions::reliable(4U), 100UL) catch {
@@ -726,6 +742,9 @@ test "adv 21: out-of-range Stream ID rejected on both send and receive" {
   }
   assert_true(send_err)
 
+  // RFC 9260 Section 3.3.10.1: DATA pointing to a nonexistent stream is
+  // dropped, but the packet is not killed — the TSN is still acknowledged
+  // and ERROR(Invalid Stream Identifier, cause 1) is returned to the sender.
   let bad_rx = encode_raw({
     src_port: c_cfg.local_port,
     dst_port: s_cfg.local_port,
@@ -739,18 +758,412 @@ test "adv 21: out-of-range Stream ID rejected on both send and receive" {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: b"oob-stream",
       }),
     ],
   })
-  let mut rx_err = false
-  try {
-    let _ = server.handle_packet(bad_rx[:], 110UL)
-  } catch {
-    @association.InvalidStream(99U) => rx_err = true
-    _ => ()
+  let evs = server.handle_packet(bad_rx[:], 110UL)
+  assert_eq(evs.length(), 0)
+  let replies = server.poll_outbound()
+  assert_eq(replies.length(), 1)
+  let reply = @packet.decode_packet(replies[0][:]) catch {
+    _ => abort("decode ERROR/SACK reply failed")
   }
-  assert_true(rx_err)
+  assert_eq(reply.chunks.length(), 2)
+  match reply.chunks[0] {
+    @packet.Chunk::Error(causes) => {
+      assert_eq(causes.length(), 1)
+      assert_eq(causes[0].code, 1U)
+      // Cause info: Stream Identifier (2B) + reserved (2B)
+      assert_eq(causes[0].info, b"\x00\x63\x00\x00")
+    }
+    _ => abort("expected ERROR chunk")
+  }
+  match reply.chunks[1] {
+    @packet.Chunk::Sack(sk) => assert_eq(sk.cum_tsn_ack, 1000U)
+    _ => abort("expected SACK chunk acknowledging the dropped TSN")
+  }
+
+  // The association stays healthy: a HEARTBEAT round trip still works.
+  client.send_heartbeat(b"hb-after-invalid-stream", 120UL)
+  let hb = client.poll_outbound()
+  assert_eq(hb.length(), 1)
+  let _ = server.handle_packet(hb[0][:], 130UL)
+  let hb_ack = server.poll_outbound()
+  assert_eq(hb_ack.length(), 1)
+  let hb_evs = client.handle_packet(hb_ack[0][:], 140UL)
+  assert_eq(hb_evs, [
+    @association.Event::HeartbeatAcked(b"hb-after-invalid-stream"),
+  ])
+}
+
+///|
+/// Decodes an OOTB helper response and asserts it is a single-chunk packet.
+fn adv_decode_single(raw : Bytes) -> @packet.Packet {
+  @packet.decode_packet(raw[:]) catch {
+    _ => abort("ootb response decode failed")
+  }
+}
+
+///|
+fn adv_ootb_cfg() -> @association.Config {
+  let (c_cfg, s_cfg) = adv_configs()
+  ignore(c_cfg)
+  s_cfg
+}
+
+///|
+/// RFC 9260 §8.4 step 5: an OOTB SHUTDOWN ACK is answered with a
+/// SHUTDOWN COMPLETE (T=1) carrying the received Verification Tag.
+test "adv 33: OOTB SHUTDOWN_ACK answered with SHUTDOWN_COMPLETE (T=1, reflected vtag)" {
+  let cfg = adv_ootb_cfg()
+  let ootb = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5AU,
+    chunks: [@packet.Chunk::ShutdownAck],
+  })
+  let resp = @association.handle_ootb(cfg, ootb[:], 10UL)
+  let raw = match resp {
+    Some(r) => r
+    None => abort("expected SHUTDOWN COMPLETE response")
+  }
+  let pkt = adv_decode_single(raw)
+  assert_eq(pkt.verification_tag, 0x5A5A5A5AU)
+  assert_eq(pkt.chunks, [@packet.Chunk::ShutdownComplete(true)])
+}
+
+///|
+/// RFC 9260 §8.4 step 8: an OOTB DATA packet is answered with an ABORT
+/// (T=1) carrying the received Verification Tag.
+test "adv 34: OOTB DATA answered with ABORT (T=1, reflected vtag)" {
+  let cfg = adv_ootb_cfg()
+  let ootb = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5BU,
+    chunks: [
+      @packet.Chunk::Data({
+        tsn: 1U,
+        stream_id: 0U,
+        stream_seq: 0U,
+        ppid: 0U,
+        unordered: false,
+        beginning: true,
+        ending: true,
+        immediate: false,
+        payload: b"ootb-data",
+      }),
+    ],
+  })
+  let resp = @association.handle_ootb(cfg, ootb[:], 10UL)
+  let raw = match resp {
+    Some(r) => r
+    None => abort("expected ABORT response")
+  }
+  let pkt = adv_decode_single(raw)
+  assert_eq(pkt.verification_tag, 0x5A5A5A5BU)
+  assert_eq(pkt.chunks, [@packet.Chunk::Abort(true, [])])
+}
+
+///|
+/// RFC 9260 §8.4 step 8: an OOTB SACK packet is answered with an ABORT (T=1).
+test "adv 35: OOTB SACK answered with ABORT (T=1, reflected vtag)" {
+  let cfg = adv_ootb_cfg()
+  let ootb = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5CU,
+    chunks: [
+      @packet.Chunk::Sack({
+        cum_tsn_ack: 9U,
+        a_rwnd: 65536U,
+        gap_blocks: [],
+        dup_tsns: [],
+      }),
+    ],
+  })
+  let resp = @association.handle_ootb(cfg, ootb[:], 10UL)
+  let raw = match resp {
+    Some(r) => r
+    None => abort("expected ABORT response")
+  }
+  let pkt = adv_decode_single(raw)
+  assert_eq(pkt.verification_tag, 0x5A5A5A5CU)
+  assert_eq(pkt.chunks, [@packet.Chunk::Abort(true, [])])
+}
+
+///|
+/// RFC 9260 §8.4 step 2: an OOTB packet containing an ABORT chunk is
+/// silently discarded — never answered.
+test "adv 36: OOTB ABORT silently discarded" {
+  let cfg = adv_ootb_cfg()
+  let ootb = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5DU,
+    chunks: [@packet.Chunk::Abort(false, [{ code: 12U, info: b"ootb", }])],
+  })
+  assert_eq(@association.handle_ootb(cfg, ootb[:], 10UL), None)
+}
+
+///|
+/// RFC 9260 §8.4 step 3: an OOTB INIT with Verification Tag 0 is processed
+/// statelessly per §5.1 — the response is an INIT ACK.
+test "adv 37: OOTB INIT processed statelessly into INIT ACK" {
+  let cfg = adv_ootb_cfg()
+  let ootb = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0U,
+    chunks: [
+      @packet.Chunk::Init({
+        initiate_tag: 0x07112233U,
+        a_rwnd: 65536U,
+        num_outbound_streams: 4U,
+        num_inbound_streams: 4U,
+        initial_tsn: 55U,
+        forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
+      }),
+    ],
+  })
+  let resp = @association.handle_ootb(cfg, ootb[:], 10UL)
+  let raw = match resp {
+    Some(r) => r
+    None => abort("expected INIT ACK response")
+  }
+  let pkt = adv_decode_single(raw)
+  assert_eq(pkt.verification_tag, 0x07112233U)
+  match pkt.chunks[0] {
+    @packet.Chunk::InitAck(ack) => {
+      assert_eq(ack.initiate_tag, cfg.local_vtag)
+      assert_true(ack.state_cookie.length() == @cookie.COOKIE_WIRE_LEN)
+    }
+    _ => abort("expected INIT ACK chunk")
+  }
+}
+
+///|
+/// RFC 9260 §8.4 step 6: an OOTB SHUTDOWN COMPLETE is silently discarded.
+test "adv 38: OOTB SHUTDOWN_COMPLETE silently discarded" {
+  let cfg = adv_ootb_cfg()
+  let ootb_t1 = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5EU,
+    chunks: [@packet.Chunk::ShutdownComplete(true)],
+  })
+  assert_eq(@association.handle_ootb(cfg, ootb_t1[:], 10UL), None)
+  let ootb_t0 = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5EU,
+    chunks: [@packet.Chunk::ShutdownComplete(false)],
+  })
+  assert_eq(@association.handle_ootb(cfg, ootb_t0[:], 10UL), None)
+}
+
+///|
+/// RFC 9260 §8.4 step 7: an OOTB ERROR chunk (including the "Stale Cookie"
+/// cause) is silently discarded.
+test "adv 39: OOTB ERROR silently discarded" {
+  let cfg = adv_ootb_cfg()
+  let ootb = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5FU,
+    chunks: [@packet.Chunk::Error([{ code: 3U, info: b"\x00\x00\x00\x00", }])],
+  })
+  assert_eq(@association.handle_ootb(cfg, ootb[:], 10UL), None)
+  let ootb2 = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A5FU,
+    chunks: [
+      @packet.Chunk::Error([{ code: 13U, info: b"protocol violation", }]),
+    ],
+  })
+  assert_eq(@association.handle_ootb(cfg, ootb2[:], 10UL), None)
+}
+
+///|
+/// RFC 9260 §8.4 step 7: an OOTB COOKIE ACK is silently discarded.
+test "adv 40: OOTB COOKIE_ACK silently discarded" {
+  let cfg = adv_ootb_cfg()
+  let ootb = encode_raw({
+    src_port: 4444U,
+    dst_port: cfg.local_port,
+    verification_tag: 0x5A5A5A60U,
+    chunks: [@packet.Chunk::CookieAck],
+  })
+  assert_eq(@association.handle_ootb(cfg, ootb[:], 10UL), None)
+}
+
+///|
+/// RFC 9260 §3.3.2.1.4: an INIT carrying the deprecated Host Name Address
+/// parameter (type 11) is answered with an ABORT carrying the
+/// "Unresolvable Address" error cause (5) — both through the stateless
+/// responder and the OOTB API.
+test "adv 41: Host Name Address parameter in INIT answered with ABORT (cause 5)" {
+  let (c_cfg, s_cfg) = adv_configs()
+  ignore(c_cfg)
+  // Hand-craft an INIT whose variable parameters contain the Host Name TLV
+  // (type 11, length 8, "host" payload + 4-byte chunk padding).
+  let buf : FixedArray[Byte] = FixedArray::make(12 + 28, b'\x00')
+  buf[0] = b'\x0F'
+  buf[1] = b'\xA0'
+  buf[2] = ((s_cfg.local_port >> 8) & 0xFFU).to_byte()
+  buf[3] = (s_cfg.local_port & 0xFFU).to_byte()
+  // verification tag stays 0
+  buf[12] = b'\x01' // INIT
+  buf[13] = b'\x00'
+  buf[14] = b'\x00'
+  buf[15] = b'\x1C' // chunk length = 20 + 8
+  buf[16] = b'\x08'
+  buf[17] = b'\x00'
+  buf[18] = b'\x00'
+  buf[19] = b'\x01' // initiate_tag = 0x08000001
+  // a_rwnd 65536 at offset 20..24
+  buf[20] = b'\x00'
+  buf[21] = b'\x01'
+  buf[22] = b'\x00'
+  buf[23] = b'\x00'
+  // OS/MIS = 4/4 at 24..28
+  buf[24] = b'\x00'
+  buf[25] = b'\x04'
+  buf[26] = b'\x00'
+  buf[27] = b'\x04'
+  // initial TSN 1 at 32..36? No: 20(a_rwnd) + 4(OS/MIS) + 4(TSN) — the fixed
+  // INIT part is 20B: tag(16..20), a_rwnd(20..24), OS(24..26), MIS(26..28),
+  // TSN(28..32). Host Name TLV follows at 32..40.
+  buf[31] = b'\x01'
+  buf[32] = b'\x00'
+  buf[33] = b'\x0B'
+  buf[34] = b'\x00'
+  buf[35] = b'\x08'
+  buf[36] = b'h'
+  buf[37] = b'o'
+  buf[38] = b's'
+  buf[39] = b't'
+  let pre = Bytes::from_array(buf)
+  let crc = @crc32c.sctp_packet_checksum(pre[:])
+  buf[8] = (crc & 0xFFU).to_byte()
+  buf[9] = ((crc >> 8) & 0xFFU).to_byte()
+  buf[10] = ((crc >> 16) & 0xFFU).to_byte()
+  buf[11] = ((crc >> 24) & 0xFFU).to_byte()
+  let hostname_init = Bytes::from_array(buf)
+
+  // 1. Static stateless responder returns an ABORT packet.
+  let resp = @association.Association::process_stateless_init(
+    s_cfg,
+    hostname_init[:],
+    10UL,
+  )
+  let pkt = adv_decode_single(resp)
+  assert_eq(pkt.verification_tag, 0x08000001U)
+  match pkt.chunks[0] {
+    @packet.Chunk::Abort(t_bit, causes) => {
+      assert_false(t_bit)
+      assert_eq(causes.length(), 1)
+      assert_eq(causes[0].code, 5U)
+    }
+    _ => abort("expected ABORT chunk for Host Name INIT")
+  }
+  // 2. The §8.4 OOTB API returns the same ABORT.
+  let resp2 = @association.handle_ootb(s_cfg, hostname_init[:], 10UL)
+  let raw2 = match resp2 {
+    Some(r) => r
+    None => abort("expected ABORT response via OOTB")
+  }
+  let pkt2 = adv_decode_single(raw2)
+  match pkt2.chunks[0] {
+    @packet.Chunk::Abort(_, causes) => assert_eq(causes[0].code, 5U)
+    _ => abort("expected ABORT chunk via OOTB")
+  }
+}
+
+///|
+/// RFC 9260 §5.2.1 (Item B): a client in COOKIE-WAIT receiving an INIT
+/// responds with an INIT ACK built from its ORIGINAL parameters, keeps its
+/// state and leaves T1-init running.
+test "adv 42: client in CookieWait answers INIT per Item B without state change" {
+  let (c_cfg, s_cfg) = adv_configs()
+  ignore(s_cfg)
+  let client = @association.Association::new_client(c_cfg)
+  let _ = client.connect(0UL)
+  assert_eq(client.state(), @association.AssocState::CookieWait)
+  // A peer initiates towards us at the same time (initialization collision).
+  let peer_init = encode_raw({
+    src_port: s_cfg.local_port,
+    dst_port: c_cfg.local_port,
+    verification_tag: 0U,
+    chunks: [
+      @packet.Chunk::Init({
+        initiate_tag: 0x0B0B0B0BU,
+        a_rwnd: 65536U,
+        num_outbound_streams: 4U,
+        num_inbound_streams: 4U,
+        initial_tsn: 800U,
+        forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
+      }),
+    ],
+  })
+  let evs = client.handle_packet(peer_init[:], 10UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(client.state(), @association.AssocState::CookieWait)
+  let out = client.poll_outbound()
+  assert_eq(out.length(), 1)
+  let pkt = adv_decode_single(out[0])
+  assert_eq(pkt.verification_tag, 0x0B0B0B0BU)
+  match pkt.chunks[0] {
+    @packet.Chunk::InitAck(ack) => {
+      // Original parameters: the client's own Initiate Tag, unchanged.
+      assert_eq(ack.initiate_tag, c_cfg.local_vtag)
+      assert_eq(ack.initial_tsn, c_cfg.initial_tsn)
+    }
+    _ => abort("expected INIT ACK chunk")
+  }
+  // T1-init is untouched: the next tick retransmits the original INIT.
+  let _ = client.tick(10UL + c_cfg.rto_initial_ms)
+  let retx = client.poll_outbound()
+  assert_eq(retx.length(), 1)
+  let retx_pkt = adv_decode_single(retx[0])
+  match retx_pkt.chunks[0] {
+    @packet.Chunk::Init(ic) => assert_eq(ic.initiate_tag, c_cfg.local_vtag)
+    _ => abort("expected INIT retransmission")
+  }
+  assert_eq(client.state(), @association.AssocState::CookieWait)
+}
+
+///|
+/// RFC 9260 §8.5.1(E) / §9.2: a SHUTDOWN ACK received while COOKIE-WAIT is
+/// treated as an OOTB packet — answered with a SHUTDOWN COMPLETE (T=1,
+/// reflected Verification Tag).
+test "adv 43: client in CookieWait answers SHUTDOWN_ACK with SHUTDOWN_COMPLETE (T=1)" {
+  let (c_cfg, s_cfg) = adv_configs()
+  ignore(s_cfg)
+  let client = @association.Association::new_client(c_cfg)
+  let _ = client.connect(0UL)
+  assert_eq(client.state(), @association.AssocState::CookieWait)
+  let sda = encode_raw({
+    src_port: s_cfg.local_port,
+    dst_port: c_cfg.local_port,
+    verification_tag: c_cfg.local_vtag,
+    chunks: [@packet.Chunk::ShutdownAck],
+  })
+  let evs = client.handle_packet(sda[:], 10UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(client.state(), @association.AssocState::CookieWait)
+  let out = client.poll_outbound()
+  assert_eq(out.length(), 1)
+  let pkt = adv_decode_single(out[0])
+  assert_eq(pkt.verification_tag, c_cfg.local_vtag)
+  assert_eq(pkt.chunks, [@packet.Chunk::ShutdownComplete(true)])
 }
 
 ///|
@@ -896,9 +1309,17 @@ test "adv 25: invalid Config parameters rejected with InvalidConfig" {
 }
 
 ///|
-test "adv 26: COOKIE_ECHO rejected on already-Established server (anti-hijack)" {
+test "adv 26: foreign stateless COOKIE_ECHO on Established server classified per Table 12 Action B" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
-  // Attacker mints a fresh valid cookie via process_stateless_init
+  // Attacker mints a fresh valid cookie via process_stateless_init (same
+  // source port as the real client, so the packet reaches this association).
+  // RFC 9260 Section 5.2.4 Table 12 classifies it precisely: the cookie's
+  // Local Tag matches the TCB (it was minted with this server's tag) while
+  // the Peer's Tag does not -> row (M, X) -> Action B: update the peer
+  // Verification Tag from the State Cookie, answer COOKIE ACK, and stay
+  // ESTABLISHED. The restart path (Action A) remains unreachable for the
+  // attacker because the stateless mint carries no Tie-Tags (and only
+  // HMAC-bound §5.2.2 cookies carry matching ones).
   let attacker_init = encode_raw({
     src_port: c_cfg.local_port,
     dst_port: s_cfg.local_port,
@@ -911,6 +1332,8 @@ test "adv 26: COOKIE_ECHO rejected on already-Established server (anti-hijack)" 
         num_inbound_streams: 4U,
         initial_tsn: 9999U,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   })
@@ -932,19 +1355,34 @@ test "adv 26: COOKIE_ECHO rejected on already-Established server (anti-hijack)" 
     verification_tag: s_cfg.local_vtag,
     chunks: [@packet.Chunk::CookieEcho(fresh_cookie)],
   })
-  let mut hijacked = false
-  try {
-    let _ = server.handle_packet(hijack_pkt[:], 510UL)
-  } catch {
-    @association.SecurityViolation(_) => hijacked = true
-    _ => ()
+  // Structured Table 12 disposal: no exception, COOKIE ACK emitted, state
+  // stays Established, and the peer Verification Tag is updated per §5.2.4
+  // Action B (observable on the next outbound packet's Verification Tag).
+  let evs = server.handle_packet(hijack_pkt[:], 510UL)
+  assert_eq(evs.length(), 0)
+  assert_eq(server.state(), @association.AssocState::Established)
+  let acks = server.poll_outbound()
+  assert_eq(acks.length(), 1)
+  let ack = @packet.decode_packet(acks[0][:]) catch {
+    _ => abort("decode COOKIE_ACK failed")
   }
-  assert_true(hijacked)
-  // Legitimate established session remains intact
+  match ack.chunks[0] {
+    @packet.Chunk::CookieAck => ()
+    _ => abort("expected COOKIE_ACK chunk")
+  }
+  // The updated peer tag shows up in the next server->client packet.
   client.send(b"still-alive", @association.SendOptions::reliable(0U), 520UL)
   let pkts = client.poll_outbound()
   let ev = server.handle_packet(pkts[0][:], 530UL)
   assert_eq(ev.length(), 1)
+  let _ = server.poll_outbound()
+  server.send(b"reply", @association.SendOptions::reliable(0U), 540UL)
+  let out = server.poll_outbound()
+  assert_eq(out.length(), 1)
+  let out_pkt = @packet.decode_packet(out[0][:]) catch {
+    _ => abort("decode server DATA failed")
+  }
+  assert_eq(out_pkt.verification_tag, 0xDEAD1234U)
 }
 
 ///|
@@ -1059,6 +1497,7 @@ test "adv 30: far-ahead OOO TSN flood bounded and high-bit a_rwnd (0x80000000) n
           unordered: false,
           beginning: true,
           ending: true,
+          immediate: false,
           payload: b"flood",
         }),
       ],
@@ -1112,6 +1551,8 @@ test "adv 31: forged-MAC COOKIE_ECHO in Established rejected with session intact
         num_inbound_streams: 4U,
         initial_tsn: 7777U,
         forward_tsn_supported: true,
+        has_hostname: false,
+        unrecognized_params: [],
       }),
     ],
   })
@@ -1151,13 +1592,13 @@ test "adv 31: forged-MAC COOKIE_ECHO in Established rejected with session intact
 }
 
 ///|
-test "adv 32: expired COOKIE_ECHO of a foreign association in Established rejected" {
+test "adv 32: expired COOKIE_ECHO of a foreign association answered with ERROR(Stale Cookie)" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
   // Valid HMAC under the real secret, but the Verification Tags belong to no
-  // current association and the cookie is far past its lifespan: case E of
-  // RFC 9260 Section 5.2.4 only rescues cookies whose tags match the current
-  // association, so this stays a SecurityViolation (anti-replay / anti-hijack
-  // semantics preserved).
+  // current association and the cookie is far past its lifespan: RFC 9260
+  // Section 5.2.4 step 3 — expired cookies whose tags do not both match the
+  // current association are discarded and answered with ERROR(Stale Cookie,
+  // cause 3) while the association state stays untouched.
   let foreign_expired = @cookie.seal_cookie(s_cfg.cookie_secret, {
     local_vtag: s_cfg.local_vtag,
     peer_vtag: 0xFEEDF00DU,
@@ -1167,6 +1608,9 @@ test "adv 32: expired COOKIE_ECHO of a foreign association in Established reject
     in_streams: 4U,
     peer_arwnd: 65536U,
     created_ms: 1UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   })
   let foreign_pkt = encode_raw({
     src_port: c_cfg.local_port,
@@ -1174,21 +1618,25 @@ test "adv 32: expired COOKIE_ECHO of a foreign association in Established reject
     verification_tag: s_cfg.local_vtag,
     chunks: [@packet.Chunk::CookieEcho(foreign_expired)],
   })
-  let mut caught = false
-  try {
-    let _ = server.handle_packet(
-      foreign_pkt[:],
-      100UL + s_cfg.cookie_lifetime_ms + 1UL,
-    )
-  } catch {
-    @association.SecurityViolation(_) => caught = true
-    _ => ()
-  }
-  assert_true(caught)
+  let now = 100UL + s_cfg.cookie_lifetime_ms + 1UL
+  let evs = server.handle_packet(foreign_pkt[:], now)
+  assert_eq(evs.length(), 0)
   assert_eq(server.state(), @association.AssocState::Established)
+  let replies = server.poll_outbound()
+  assert_eq(replies.length(), 1)
+  let reply = @packet.decode_packet(replies[0][:]) catch {
+    _ => abort("decode Stale Cookie ERROR failed")
+  }
+  match reply.chunks[0] {
+    @packet.Chunk::Error(causes) => {
+      assert_eq(causes.length(), 1)
+      assert_eq(causes[0].code, 3U)
+    }
+    _ => abort("expected ERROR chunk with Stale Cookie cause")
+  }
   // Legitimate session remains fully intact
   client.send(b"still-alive-2", @association.SendOptions::reliable(0U), 200UL)
   let pkts = client.poll_outbound()
-  let evs = server.handle_packet(pkts[0][:], 210UL)
-  assert_eq(evs.length(), 1)
+  let evs2 = server.handle_packet(pkts[0][:], 210UL)
+  assert_eq(evs2.length(), 1)
 }

@@ -136,6 +136,9 @@ test "3. HMAC-SHA256 Cookie seal" (b : @bench.T) {
     in_streams: 16U,
     peer_arwnd: 131072U,
     created_ms: 1780272000000UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   }
   b.bench(fn() { b.keep(@cookie.seal_cookie(secret, payload)) })
 }
@@ -152,6 +155,9 @@ test "4. HMAC-SHA256 Cookie open" (b : @bench.T) {
     in_streams: 16U,
     peer_arwnd: 131072U,
     created_ms: 1780272000000UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   }
   let cookie_bytes = @cookie.seal_cookie(secret, payload)
   b.bench(fn() {
@@ -176,6 +182,7 @@ test "5. Packet encode_packet (1KB DATA)" (b : @bench.T) {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: make_payload(1024),
       }),
     ],
@@ -198,6 +205,7 @@ test "6. Packet decode_packet (1KB DATA + CRC-32C)" (b : @bench.T) {
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: make_payload(1024),
       }),
     ],
@@ -221,6 +229,7 @@ test "7. Multi-chunk bundle encode+decode (DATA+SACK+HEARTBEAT)" (b : @bench.T) 
         unordered: false,
         beginning: true,
         ending: true,
+        immediate: false,
         payload: make_payload(513),
       }),
       @packet.Chunk::Sack({

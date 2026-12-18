@@ -6,9 +6,15 @@ import {
 }
 
 // Values
+pub const DEFAULT_ASSOC_MAX_RETRANSMITS : Int32 = 10
+
 pub const DEFAULT_A_RWND : UInt32 = 65536
 
 pub const DEFAULT_COOKIE_LIFETIME_MS : UInt64 = 60000
+
+pub const DEFAULT_MAX_BURST : Int32 = 4
+
+pub const DEFAULT_MAX_INIT_RETRANSMITS : Int32 = 8
 
 pub const DEFAULT_MAX_MESSAGE_SIZE : Int32 = 65536
 
@@ -18,7 +24,9 @@ pub const DEFAULT_RTO_INITIAL_MS : UInt64 = 1000
 
 pub const DEFAULT_RTO_MAX_MS : UInt64 = 60000
 
-pub const DEFAULT_RTO_MIN_MS : UInt64 = 200
+pub const DEFAULT_RTO_MIN_MS : UInt64 = 1000
+
+pub fn handle_ootb(Config, BytesView, UInt64) -> Bytes? raise AssocError
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -85,7 +93,10 @@ pub(all) struct Config {
   cookie_secret : Bytes
   cookie_lifetime_ms : UInt64
   rto_initial_ms : UInt64
+  rto_min_ms : UInt64
   rto_max_ms : UInt64
+  max_init_retransmits : Int32
+  assoc_max_retransmits : Int32
   max_message_size : Int32
 }
 pub fn Config::default_client(UInt32, UInt32, UInt32, UInt32, num_outbound_streams? : UInt32, num_inbound_streams? : UInt32) -> Self
@@ -107,6 +118,9 @@ pub(all) enum Event {
   PeerShutdown
   Closed
   Aborted(String)
+  Restart
+  PathActive(String)
+  PathInactive(String)
 }
 
 #derive(Eq, @debug.Debug)

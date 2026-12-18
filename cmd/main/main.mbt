@@ -123,6 +123,9 @@ fn run_demo() -> Unit raise {
     in_streams: 4U,
     peer_arwnd: 65536U,
     created_ms: 1000UL,
+    format_version: @cookie.COOKIE_FORMAT_V2,
+    local_tie_tag: 0U,
+    peer_tie_tag: 0U,
   }
   let cookie_wire = @sctp.seal_cookie(secret, sample_cookie)
   let opened = @sctp.open_cookie(secret, cookie_wire, 2000UL, 60000UL)

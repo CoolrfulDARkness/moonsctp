@@ -6,27 +6,27 @@
 
 ## 1. 五层验证闭环体系
 
-本项目构建“RFC 官方向量 + 零依赖 Python 独立线级双向对拍 + 确定性网络混沌仿真与 32 项安全对抗测试 + 三端零警告 CI 门禁（60 项全量测试）+ 12 项跨后端基准”五层验证闭环：
+本项目构建“RFC 官方向量 + 零依赖 Python 独立线级双向对拍 + 确定性网络混沌仿真与安全对抗测试 + 三端零警告 CI 门禁（88 项全量测试）+ 12 项跨后端基准”五层验证闭环：
 
 ```mermaid
 flowchart LR
     L1["Layer 1\nRFC 官方向量\nRFC 3720 App. B CRC-32C 校验值\nRFC 4231 / RFC 1982"]
     L2["Layer 2\nPython 独立线级对拍\nharness/interop_wire.py\n10/10 双向字节级互通"]
-    L3["Layer 3\n8 大混沌网络仿真\n+ 32 项安全对抗测试\n15% 丢包乱序 / PR-SCTP"]
-    L4["Layer 4\n三端 60 项零警告回归\nWasm / JS / Native MSVC\nmoon fmt & .mbti 门禁"]
+    L3["Layer 3\n15 大混沌网络仿真\n+ 43 项安全对抗测试\n+ 9 项 RFC 9260 符合性测试"]
+    L4["Layer 4\n三端 88 项零警告回归\nWasm / JS / Native MSVC\nmoon fmt & .mbti 门禁"]
     L5["Layer 5\n12 项三端性能基准\nbench/bench_wbtest.mbt\nmoon bench 实测"]
 
     L1 --> L2 --> L3 --> L4 --> L5
 ```
 
-### 1.1 各层验证覆盖明细与全仓 60 项测试分布
+### 1.1 各层验证覆盖明细与全仓 88 项测试分布
 
 | 验证层级 | 测试文件 / 工具路径 | 用例数 | 覆盖明细 |
 | :--- | :--- | :---: | :--- |
-| **Layer 1：IETF 官方向量与编解码单测** | `crc32c/crc32c_test.mbt`、`cookie/cookie_test.mbt`、`packet/packet_test.mbt` | **8** (`2 + 1 + 5`) | RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`"123456789"` → `0xE3069283` 等；CRC-32C 算法定义见 RFC 9260 §6.8 / Appendix A）；RFC 4231 HMAC-SHA256 官方向量与 64B State Cookie 封/解/过期/防篡改；RFC 1982 32-bit TSN & 16-bit SSN 回绕边界；全部 14 类 Chunk 编解码往返、非 4 倍数多 Chunk 捆绑与畸形长度/保留标志位拒绝 |
+| **Layer 1：IETF 官方向量与编解码单测** | `crc32c/crc32c_test.mbt`、`cookie/cookie_test.mbt`、`packet/packet_test.mbt` | **9** (`2 + 2 + 5`) | RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`"123456789"` → `0xE3069283` 等；CRC-32C 算法定义见 RFC 9260 §6.8 / Appendix A）；RFC 4231 HMAC-SHA256 官方向量与 76B format-v2 State Cookie（含 Tie-Tags）封/解/过期/防篡改及 v1 向后兼容；RFC 1982 32-bit TSN & 16-bit SSN 回绕边界；全部 14 类 Chunk 编解码往返、非 4 倍数多 Chunk 捆绑与畸形长度/保留标志位拒绝 |
 | **Layer 2：零依赖 Python 独立线级双向对拍** | `harness/interop_wire.py`、`harness/interop_cli/`、`harness/wire_vectors_generated_test.mbt` | **3**（+10/10 脚本互验） | **10/10 PASS（纯 Python 3 标准库，无第三方依赖）**：① Phase 1（MoonSCTP Wasm → 独立 Python 解包器，8/8 PASS）：独立无表按位 Castagnoli `0x82F63B78` CRC-32C、HMAC-SHA256 Cookie、以及 6 类真实线级报文逐字段+4B 零填充+小端校验和核验；② Phase 2（Python 独立合成随机 RFC 9260 报文 → MoonSCTP Wasm & JS，2/2 PASS）：3 组生成向量解包与 `encode_packet` 逐字节规范等价 |
-| **Layer 3：确定性混沌网络仿真与 32 项安全对抗测试** | `association/chaos_test.mbt`、`association/adversarial_test.mbt` | **40** (`8 + 32`) | **8 大混沌仿真场景**：完整 4-Way 握手+双向收发+心跳+3-Way 关闭、跨流无队头阻塞（丢弃 Stream 0 首包，Stream 1 零阻塞立即交付）、**15% 丢包 + 随机乱序 + 重复包**下 4 流 30 条含 >3KB 多分片 100% 无损收敛、RFC 3758 `MaxRetransmits(1)` + `TimedMs(150)` `FORWARD_TSN` 跳帧解锁、RFC 1982 `0xFFFFFFFC -> 0x00000000` 丢包回绕收敛、**首枚 `COOKIE_ACK` 丢失后 T1-cookie 重发 `COOKIE_ECHO` 并按 RFC 9260 §5.2.4 重答完成握手 + 双向 DATA**、**超期但 Tag 匹配的 Cookie 按 §5.2.4 Case E 重答（会话完好）**、**`ShutdownPending` 期间重发保持状态 + 重复 `COOKIE_ACK` 按 §5.2.5 静默丢弃 + 3-Way 关闭照常完成**；**32 项独立安全对抗测试**：CRC-32C 篡改、伪造/零 VTag、Cookie 篡改/过期/错密钥、同关联重发重答 + 拆除后重放拒绝（§5.2.4）、100 伪造 INIT 抗 SYN Flood、未握手注入、错 VTag 伪造 ABORT 静默免疫、已建连服务端新 `COOKIE_ECHO` 防劫持、已建连伪造 MAC/过期他关联 `COOKIE_ECHO` 防劫持、错误端口拦截、未来 `SACK(cum_tsn_ack >= next_tsn)` 防静默丢包、过期 `FORWARD_TSN` 防误推 SSN、超远乱序 TSN 洪泛防 OOM 及 `a_rwnd = 0x80000000U` 防窗口死锁 |
-| **Layer 4：根门面与基准健壮性回归 + CI 门禁** | `moonsctp_test.mbt`、`moonsctp_wbtest.mbt`、`web_api/web_api_test.mbt`、`bench/bench_wbtest.mbt`、`.github/workflows/ci.yml` | **9** (`4 + 1 + 3 + 1`) | 根门面 API 与选项构造器黑盒/白盒回归（5 项）+ 基准套件正确性自检（1 项）；Linux & Windows MSVC 双平台 CI 强制 `moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d`、`moon test --target wasm/js/native -d`（全仓 **60/60** 零警告通过）及 `interop_wire.py` 跨语言对拍 |
+| **Layer 3：确定性混沌仿真 + 安全对抗 + RFC 9260 符合性表驱动** | `association/chaos_test.mbt`、`association/adversarial_test.mbt`、`association/conformance_test.mbt` | **67** (`15 + 43 + 9`) | **15 大混沌仿真场景**：完整 4-Way 握手+双向收发+心跳+3-Way 关闭、跨流无队头阻塞、15% 丢包 + 乱序 + 重复包收敛、RFC 3758 `FORWARD_TSN` 跳帧、RFC 1982 回绕、丢 `COOKIE_ACK` 后 T1-cookie 重发收敛、Case E 超期重答、`ShutdownPending` 重发保持、对端崩溃重启（`Event::Restart`）、同时建连（Item B）、T1-init 8 次超限终止、**连续 T3 超限关闭（Association.Max.Retrans=10）+ SACK 清零**、T5-shutdown-guard、**零窗口指数退避探测**、Stale Cookie ERROR 静默丢弃；**43 项独立安全对抗测试**：CRC-32C 篡改、伪造/零 VTag、Cookie 篡改/过期/错密钥、100 伪造 INIT 抗 SYN Flood、未握手注入、错 VTag 伪造 ABORT 静默免疫、Table 12 未列组合静默丢弃、错误端口拦截、未来 SACK 防护、FORWARD_TSN 防误推、TSN 洪泛防 OOM、`a_rwnd` 饱和钳位、**§8.4 OOTB 矩阵（adv 33–40）**、HostName 参数 ABORT(cause 5)（adv 41）、**Item B 客户端态（adv 42–43）**、无效流 ERROR(cause 1)；**9 项 RFC 9260 符合性表驱动测试**：Table 12 七行组合逐行判定（t12 01）、Action A 重启重建 TCB + 拥塞初值复位（t12 02）、未列 X/M+Tie-Tag 静默丢弃（t12 03）、§9.2 SHUTDOWN-SENT 应答 DATA（sd 01）、SHUTDOWN-ACK-SENT 重发（sd 02）、Fast Recovery 全链路（fr 01）、§5.2.3 意外 INIT ACK 静默丢弃（a4）、§6.7 I 位（a14）、§3.2.1 Table 3 四类 action 位 + Unrecognized Parameter(8)（a15） |
+| **Layer 4：根门面与基准健壮性回归 + CI 门禁** | `moonsctp_test.mbt`、`moonsctp_wbtest.mbt`、`web_api/web_api_test.mbt`、`bench/bench_wbtest.mbt`、`.github/workflows/ci.yml` | **9** (`4 + 1 + 3 + 1`) | 根门面 API 与选项构造器黑盒/白盒回归（5 项）+ 基准套件正确性自检（1 项）；Linux & Windows MSVC 双平台 CI 强制 `moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d`、`moon test --target wasm/js/native -d`（全仓 **88/88** 零警告通过）及 `interop_wire.py` 跨语言对拍 |
 | **Layer 5：12 项跨后端性能基准** | `bench/bench_wbtest.mbt` | **12 benches** | 使用白盒 `@bench.T` 覆盖 Castagnoli CRC-32C（1KB/16KB）、HMAC Cookie `seal`/`open`、`Packet` 1KB 编解码、多 Chunk 捆绑、无状态 `process_stateless_init`、完整 4-Way 握手、1KB DATA+SACK、8KB 7 分片重组与 4 流 16 消息并发交付 |
 
 ### 1.2 三端性能基准实测记录（`moon bench`）
@@ -87,6 +87,15 @@ flowchart LR
 
 - **背景与风险**：实录 5 的 P0-1 加固将服务端 `COOKIE_ECHO` 受理严格限制在 `Closed` 状态（非 `Closed` 一律抛 `SecurityViolation`），但该限制过宽，构成对 RFC 9260 §5.2.4「Handle a COOKIE ECHO Chunk When a TCB Exists」（RFC 原文 L3206-L3310）的违反：规范要求 TCB 已存在的服务端先按 §5.1.5 步骤 1-2 鉴别 State Cookie，再按 Table 12 比对 Verification Tag——其中 Case E / Action D（本地与对端 Tag 全匹配）正是 **T1-cookie 合法重发**场景（服务端首个 `COOKIE_ACK` 在途丢失后，客户端按重传逻辑必然重发字节相同的 `COOKIE_ECHO`），规范要求重答 `COOKIE_ACK` 并保持关联；且 §5.2.4 步骤 3 明确规定「若 State Cookie 内两个 Verification Tag 均与当前关联匹配，则即使超过 lifespan 也视为有效」。原实现把该正常重发当作会话劫持拒绝，导致首次 `COOKIE_ACK` 丢包后握手永远无法完成、用户消息无法发送（赛事审核以「阻断申报书承诺已实现的四次握手核心流程」驳回申报）。
 - **核验与修复**：`association/assoc.mbt` 新增 `handle_cookie_echo_retransmit`：非 `Closed` 状态收到 `COOKIE_ECHO` 先做与建连路径一致的恒定时间 HMAC/过期/格式校验（失败仍抛 `SecurityViolation`，防伪造/防篡改不变），再比对 `local_vtag`/`peer_vtag`——全匹配仅重发 `COOKIE_ACK` 并保持状态/TSN/队列/计时器/拥塞控制完全不变（Case E 例外：超期但 Tag 匹配的 Cookie 以无限生命周期重开载荷参与比对）；Tag 不匹配（他关联 Cookie、新 VTag 重启尝试）维持 `SecurityViolation`（防劫持语义不变，§5.2.4 Association Restart 新 Tag 重建列入 `ARCHITECTURE.md` §2.2 范围外）；同步按 §5.2.5 将已建连/关闭中收到的重复 `COOKIE_ACK` 改为静默丢弃（多次 T1-cookie 重发必然产生多条 `COOKIE_ACK`，`Closed`/`CookieWait` 注入仍拒绝）。回归固化：新增混沌仿真 3 项（丢 `COOKIE_ACK` 后 T1-cookie 重发收敛 + 超期 Tag 匹配 Case E 重答 + `ShutdownPending` 期间重发保持状态与 §5.2.5 丢弃）与对抗测试 2 项（已建连伪造 MAC / 过期他关联 Cookie 仍拒绝、会话完好），并将原 adv 09「同关联重放拒绝」按 RFC 语义修正为「重发重答 + 关联拆除后重放仍拒绝（防重放等价替代）」；全仓测试由 55 项增至 **60 项**（对抗 30 → **32**），三端零警告通过。
+
+### 实录 7：RFC 9260 核心符合性阶段 A（0.4.0）——Table 12 全判定/Fast Recovery/失败上限/零窗口探测四项收尾缺陷的根因定位与修复
+
+- **背景与风险**：0.4.0 阶段 A 将 §5.2.1–5.2.6、§8.4、§9.2、§16 等条款补入实现后，全量 85 项测试中有 4 项失败。逐项定位根因（前三项均与前任实现的偏差假设无关，而是**测试与实现各执一半**的真实缺陷组合）：
+  1. **t12 02（Action A 重启）抛 `SecurityViolation`**：用诊断探针逐步排除后证实 Action A 判定链路（tie-tag/HMAC/Tag 比对顺序）本身完全正确（`Event::Restart` 正常上报、cwnd 重置 4380）；真正根因是测试末段把服务器回包喂给一个**新建于 `Closed` 状态的对端化身**——§8.5.1(B) 下 Closed 端点不得受理 DATA，触发 `SecurityViolation`。修复：按协议语义补全重启对端自身的新建连握手（connect → 回放 §5.2.2 INIT ACK → 重发 COOKIE ECHO 命中 Table 12 M/M 行 → Action D 重答 COOKIE ACK → ESTABLISHED），再验证新化身干净接收回包。
+  2. **fr 01（Fast Recovery 二次 gap 仍砍窗）**：双重根因——(a) 实现缺失 RFC 9260 §7.2.4 的「FR 期间 SACK 前推 Cumulative TSN Ack Point 时对**全部**上报缺失 TSN 递增 miss 指示」规则（原实现只按 HTNA 递增，导致 3003 永远到不了第 3 次上报）；(b) FR 期间 §7.2.1/§7.2.2 的 cwnd 增长未冻结，违反「FR 期间 ssthresh/cwnd SHOULD NOT change」。同时修正测试自身遗漏的未发送 TSN 3005（窗口 5580 下 3005/3006 都合法可发）。修复后 FR 内二次 gap 不降窗、cwnd 冻结、3003 在 FR 内无视 cwnd 重传、cum 越过退出点后恢复增长，全程仅一次降窗。
+  3. **chaos 12（10 次连续 T3 超限不关闭）**：错误计数/阈值/SACK 清零路径均正确（场景 A 恰在第 10 次超时关闭），真正根因是测试时限算术假设「SACK 清零计数的同时 RTO 退避也复位到 RTO.Initial」——RFC 9260 §6.3.2 E2 规定 RTO 逐次翻倍且无任何复位规则。修复：按 640ms→10240ms 封顶的真实退避序列重排场景 B 的 deadline（1410/2690/5250/10370/20610 → 30850/41090/51330/61570 → 第 10 次于 71810 关闭），并加注释固化该语义。
+  4. **chaos 14（零窗口探测 TSN 衔接）**：实现将探测目标固定为「首个未确认块」导致第 2..N 次探测反复重发 TSN 3003；按 §6.1 rule A 语义（探测是 rwnd=0 下对**新数据**的例外放行）改为探测沿未发送队列逐块步进（3003→3004→3005→3006），全部探测完毕后回退为 persist 式重探首个未确认块；探测仍不计入任何错误计数、T3 不被探测武装，窗口重开后 SACK cum 3006 一次确认全部探测块并立即恢复吞吐。
+- **收尾加固**：补齐两项此前无测试覆盖的声明能力——**§6.7 I 位**（窗口受限 flush 的末个 DATA 置 I=1 请求立即 SACK，前后块与恢复块均为 0）与 **§3.2.1 Table 3 四类 action 位分类**（`01` 停止+上报、`11` 跳过+继续+上报、`00` 停止、`10` 跳过，逐字节 verbatim 进入 INIT ACK "Unrecognized Parameter"(8) TLV；并将 INIT ACK 解码端补上 type 8 TLV 剥壳还原，保证 encode/decode 往返无损）；新增 **§5.2.3 意外 INIT ACK 静默丢弃**专项测试。回归固化：新增符合性表驱动测试 4 项（t12 01/02/03、fr 01）+ 关闭态 2 项（sd 01/02）+ a4/a14/a15 三项，全仓测试由 60 项增至 **88 项**（对抗 32 → **43**、混沌 8 → **15**、符合性 **9**），`moon fmt --check` / `moon info && git diff --exit-code -- '*.mbti'` 全绿，`.mbti` 增量严格限于阶段 A 声明范围（`Event` +3 变体、`Config` +3 字段、`handle_ootb`、Cookie v2 Tie-Tags 字段、`DataChunk.immediate`、INIT/INIT-ACK `has_hostname`/`unrecognized_params`）。
 
 ---
 

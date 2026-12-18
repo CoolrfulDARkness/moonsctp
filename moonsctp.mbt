@@ -96,13 +96,28 @@ pub fn new_server(
 
 ///|
 /// Statelessly validates an incoming `INIT` packet and returns a signed `INIT_ACK`
-/// containing a 64-byte HMAC-SHA256 cookie without allocating session state.
+/// containing a 76-byte HMAC-SHA256 cookie without allocating session state.
 pub fn process_stateless_init(
   cfg : @association.Config,
   raw_pkt : BytesView,
   now_ms : UInt64,
 ) -> Bytes raise @association.AssocError {
   @association.Association::process_stateless_init(cfg, raw_pkt, now_ms)
+}
+
+///|
+/// RFC 9260 §8.4 "Out of the Blue" handler: stateless pure function for
+/// correctly-formed packets the host demux could not match to any
+/// association. Returns the response packet bytes per the §8.4 matrix
+/// (INIT → stateless INIT ACK; SHUTDOWN ACK → SHUTDOWN COMPLETE T=1;
+/// DATA/SACK/etc. → ABORT T=1; ABORT/SHUTDOWN COMPLETE/ERROR/COOKIE ACK →
+/// silently discarded as `None`).
+pub fn handle_ootb(
+  cfg : @association.Config,
+  raw : BytesView,
+  now_ms : UInt64,
+) -> Bytes? raise @association.AssocError {
+  @association.handle_ootb(cfg, raw, now_ms)
 }
 
 ///|

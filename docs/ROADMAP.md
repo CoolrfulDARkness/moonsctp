@@ -4,7 +4,21 @@
 
 ---
 
-## `v0.4.0`：WebRTC DataChannel（RFC 8831 / 8832）上层适配与可观测性增强
+## `v0.4.0`（已发布）：RFC 9260 核心符合性阶段 A（单路径）
+
+- [x] **Cookie v2 + Tie-Tags（§5.2.2）**：76B format-v2 State Cookie（v1 64B 向后兼容），INIT-ACK 携带新随机 Initiate Tag 并复制当前 Tie-Tags；
+- [x] **Table 12 全判定（§5.2.4 / §5.2.4.1）**：Action A（对端重启原地重建 TCB + `Event::Restart` + §7.2.1 拥塞初值复位 + SHUTDOWN-ACK-SENT 例外）、Action B（同时建连）、Action C（迟到自有 Cookie）、Action D（合法重发）、未列组合静默丢弃；
+- [x] **客户端 Item B（§5.2.1）**与**意外 INIT ACK 静默丢弃（§5.2.3）**、**Stale Cookie ERROR(cause 3)（§5.2.6）**、**HostName 参数 ABORT(cause 5)（§3.3.2.1.4）**；
+- [x] **§8.4 OOTB 完整处置**：纯 Sans-I/O 无状态 API `handle_ootb`（八步矩阵）；
+- [x] **关闭态补全 + T5 guard（§9.2）**：SHUTDOWN-SENT 应答 DATA、SHUTDOWN-ACK-SENT 重发、5 × RTO.Max 守卫；
+- [x] **§16 失败上限与默认值**：`Max.Init.Retransmits=8`、`Association.Max.Retrans=10`（SACK 清零）、`RTO.Min=1000ms`；
+- [x] **零窗口探测 + Max.Burst=4（§6.1 / §7.2.1 / §16）**与 **Fast Recovery（§7.2.4）**全状态机；
+- [x] **无效流 ERROR(cause 1)（§3.3.10.1）**、**I 位（§6.7）**、**Unrecognized Parameter(8)（§3.2.1 Table 3 / §3.2.2）**；
+- [x] 验收门禁：全仓 88 项测试三端零警告、`.mbti` 增量仅限上述声明 API（`Event` +3 变体、`Config` +3 字段、`handle_ootb`、Cookie v2 字段、`DataChunk.immediate`、INIT/INIT-ACK 参数字段）。
+
+---
+
+## `v0.5.0`：WebRTC DataChannel（RFC 8831 / 8832）上层适配与可观测性增强
 
 - [ ] 新增可选上层适配子包，支持 **RFC 8832 DCEP（Data Channel Establishment Protocol）** 与标准 **WebRTC DataChannel PPID**（`50` DCEP、`51` String、`53` Binary、`56` Empty String、`57` Empty Binary）编解码与通道生命周期管理；
 - [ ] 为 Sans-I/O 关联状态机补充零侵入可观测性事件/计数器快照（如拥塞窗口演进、RTO 采样、各流积压深度与分片重组延迟），方便宿主接入 Prometheus / OpenTelemetry 与前端实时仪表盘；

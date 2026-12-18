@@ -276,7 +276,36 @@ fn RecvTracker::drain_unordered_stream(
 }
 
 ///|
+/// Checks whether `stream_id` is within the negotiated inbound stream count.
+fn RecvTracker::has_stream(self : RecvTracker, stream_id : UInt32) -> Bool {
+  stream_id < self.streams.length().reinterpret_as_uint()
+}
+
+///|
+/// RFC 9260 §3.3.10.1 support: acknowledges a DATA chunk whose Stream
+/// Identifier points to a nonexistent stream without attempting delivery.
+/// The TSN still advances the cumulative ack (the chunk is dropped, not
+/// retransmitted by the peer) and the caller emits ERROR(Invalid Stream
+/// Identifier) to the peer.
+fn RecvTracker::ack_invalid_stream(
+  self : RecvTracker,
+  chunk : @packet.DataChunk,
+) -> Unit {
+  if @packet.tsn_le(chunk.tsn, self.cum_tsn) || self.contains_ooo(chunk.tsn) {
+    if self.dup_tsns.length() < MAX_SACK_DUPS {
+      self.dup_tsns.push(chunk.tsn)
+    }
+    return
+  }
+  let lookahead = @packet.tsn_diff(chunk.tsn, self.cum_tsn)
+  if lookahead <= 0 || lookahead > MAX_TSN_LOOKAHEAD {
+    return
+  }
+  self.insert_tsn(chunk.tsn)
+} ///|
 /// Processes an incoming DATA chunk and returns any immediately deliverable messages.
+
+///|
 fn RecvTracker::on_data(
   self : RecvTracker,
   chunk : @packet.DataChunk,
