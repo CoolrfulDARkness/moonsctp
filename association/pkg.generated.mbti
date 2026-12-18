@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub const DEFAULT_AM_DCS : Int32 = 1476
+
 pub const DEFAULT_ASSOC_MAX_RETRANSMITS : Int32 = 10
 
 pub const DEFAULT_A_RWND : UInt32 = 65536
@@ -29,6 +31,8 @@ pub const DEFAULT_RTO_INITIAL_MS : UInt64 = 1000
 pub const DEFAULT_RTO_MAX_MS : UInt64 = 60000
 
 pub const DEFAULT_RTO_MIN_MS : UInt64 = 1000
+
+pub const MIN_PMTU : Int32 = 512
 
 pub fn handle_ootb(Config, BytesView, UInt64) -> Bytes? raise AssocError
 
@@ -73,7 +77,9 @@ pub struct Association {
   // private fields
 }
 pub fn Association::abort(Self, Bytes) -> Unit
+pub fn Association::change_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
 pub fn Association::connect(Self, UInt64) -> Array[Bytes] raise AssocError
+pub fn Association::handle_icmp_hint(Self, BytesView, Bool, Int32?, UInt64) -> Array[Event] raise AssocError
 pub fn Association::handle_packet(Self, BytesView, UInt64) -> Array[Event] raise AssocError
 pub fn Association::handle_packet_from(Self, BytesView, UInt64, Bytes) -> Array[Event] raise AssocError
 pub fn Association::matches_tcb(Self, Bytes) -> Bool
@@ -81,12 +87,15 @@ pub fn Association::new_client(Config) -> Self raise AssocError
 pub fn Association::new_server(Config) -> Self raise AssocError
 pub fn Association::path_at(Self, Int32) -> PathState?
 pub fn Association::path_count(Self) -> Int32
+pub fn Association::paths(Self) -> Array[(Bytes, String, Int32, UInt64, Int32)]
 pub fn Association::poll_outbound(Self) -> Array[Bytes]
 pub fn Association::poll_outbound_routed(Self) -> Array[RoutedPacket]
 pub fn Association::primary_path_index(Self) -> Int32
 pub fn Association::process_stateless_init(Config, BytesView, UInt64) -> Bytes raise AssocError
+pub fn Association::request_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
 pub fn Association::send(Self, Bytes, SendOptions, UInt64) -> Unit raise AssocError
 pub fn Association::send_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
+pub fn Association::set_primary(Self, Bytes) -> Unit raise AssocError
 pub fn Association::shutdown(Self, UInt64) -> Unit raise AssocError
 pub fn Association::state(Self) -> AssocState
 pub fn Association::stats(Self) -> AssocStats

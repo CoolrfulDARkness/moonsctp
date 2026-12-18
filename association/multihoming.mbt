@@ -265,21 +265,6 @@ fn Association::learn_path(
 }
 
 ///|
-/// §5.4 data gate: user data may only target CONFIRMED paths. The primary
-/// path is CONFIRMED by the handshake itself; if it has since dropped to
-/// UNCONFIRMED/INACTIVE, data emission is suppressed until phase-B step 3
-/// brings the full §6.4.1 failover routing. Single-path mode always allows.
-fn Association::data_path_allowed(self : Association) -> Bool {
-  if !self.multihomed() {
-    return true
-  }
-  match self.primary_path() {
-    Some(p) => p.state is Active
-    None => true
-  }
-}
-
-///|
 /// §8.3 deterministic pseudo-random hook: `jitter = (hash(now, token) mod
 /// 2*HB.interval) - HB.interval`, FNV-1a over the path token and the 64-bit
 /// big-endian timestamp. Pure and deterministic so tests can pin schedules.

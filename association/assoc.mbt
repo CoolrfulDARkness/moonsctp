@@ -868,48 +868,51 @@ fn Association::handle_cookie_echo_tcb(
 ///|
 fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
   match self.send_q {
-    Some(sq) => {
-      // RFC 9260 §5.4: user data only targets CONFIRMED paths. While the
-      // primary path is UNCONFIRMED/INACTIVE, data emission is suppressed
-      // (the §6.4.1 failover routing is phase-B step 3).
-      if !self.data_path_allowed() {
-        return
-      }
-      let batch = sq.collect_outbound(now_ms)
-      self.retransmissions = self.retransmissions + batch.retransmitted
-      let n = batch.chunks.length()
-      let mut last_data_idx = -1
-      for k = 0; k < n; k = k + 1 {
-        if batch.chunks[k] is @packet.Chunk::Data(_) {
-          last_data_idx = k
-        }
-      }
-      for k = 0; k < n; k = k + 1 {
-        match batch.chunks[k] {
-          @packet.Chunk::ForwardTsn(_) =>
-            if self.peer_forward_tsn {
-              self.forward_tsn_sent = self.forward_tsn_sent + 1
-              self.encode_and_queue_infallible(self.peer_vtag, [batch.chunks[k]])
-            }
-          @packet.Chunk::Data(dc) => {
-            // RFC 9260 §6.7 (I-bit): request an immediate SACK when draining
-            // in SHUTDOWN-PENDING or when the send window was exhausted.
-            let immediate = self.assoc_state == ShutdownPending ||
-              (batch.window_limited && k == last_data_idx)
-            if immediate {
-              self.encode_and_queue_infallible(self.peer_vtag, [
-                @packet.Chunk::Data({ ..dc, immediate: true, }),
-              ])
-            } else {
-              self.encode_and_queue_infallible(self.peer_vtag, [
-                @packet.Chunk::Data(dc),
-              ])
-            }
+    Some(sq) =>
+      if self.multihomed() {
+        // Phase-B step 3 (RFC 9260 §6.4/§6.4.1): routed flush — §6.4.1 path
+        // selection, per-path cwnd/flightsize gating, per-path T3-rtx
+        // accounting and retransmission re-addressing (multihoming_send.mbt).
+        self.flush_send_queue_routed(sq, now_ms)
+      } else {
+        // Single-path degenerate mode: the untouched v0.4.0 engine.
+        let batch = sq.collect_outbound(now_ms)
+        self.retransmissions = self.retransmissions + batch.retransmitted
+        let n = batch.chunks.length()
+        let mut last_data_idx = -1
+        for k = 0; k < n; k = k + 1 {
+          if batch.chunks[k] is @packet.Chunk::Data(_) {
+            last_data_idx = k
           }
-          other => self.encode_and_queue_infallible(self.peer_vtag, [other])
+        }
+        for k = 0; k < n; k = k + 1 {
+          match batch.chunks[k] {
+            @packet.Chunk::ForwardTsn(_) =>
+              if self.peer_forward_tsn {
+                self.forward_tsn_sent = self.forward_tsn_sent + 1
+                self.encode_and_queue_infallible(self.peer_vtag, [
+                  batch.chunks[k],
+                ])
+              }
+            @packet.Chunk::Data(dc) => {
+              // RFC 9260 §6.7 (I-bit): request an immediate SACK when draining
+              // in SHUTDOWN-PENDING or when the send window was exhausted.
+              let immediate = self.assoc_state == ShutdownPending ||
+                (batch.window_limited && k == last_data_idx)
+              if immediate {
+                self.encode_and_queue_infallible(self.peer_vtag, [
+                  @packet.Chunk::Data({ ..dc, immediate: true, }),
+                ])
+              } else {
+                self.encode_and_queue_infallible(self.peer_vtag, [
+                  @packet.Chunk::Data(dc),
+                ])
+              }
+            }
+            other => self.encode_and_queue_infallible(self.peer_vtag, [other])
+          }
         }
       }
-    }
     None => ()
   }
 }
@@ -1395,19 +1398,23 @@ fn Association::handle_packet_ex(
           raise SecurityViolation("SACK chunk rejected in current state")
         }
         match self.send_q {
-          Some(sq) => sq.on_sack(sack, now_ms)
+          Some(sq) => {
+            let outcome = sq.on_sack(sack, now_ms)
+            if self.multihomed() {
+              // Phase-B step 3 (§7.2/§14.3): acknowledgements update the
+              // congestion state of the paths the chunks were originally
+              // sent to; the §7.2.4 FR window cut applies per destination.
+              self.apply_sack_outcome(sq, outcome)
+            }
+          }
           None => ()
         }
         // RFC 9260 §8.1: any valid SACK clears the association error ledger.
         self.assoc_error_count = 0
-        if self.multihomed() {
-          match self.find_path_idx(from) {
-            // §8.2: the acknowledged path's error counter is cleared (in this
-            // step all user data targets the primary path).
-            Some(i) => self.paths[i].error_count = 0
-            None => ()
-          }
-        }
+        // (The B-2 approximation of clearing the SACK source path's error
+        // counter unconditionally is replaced by the per-ownership updates
+        // in apply_sack_outcome: only acknowledgements of data sent on a
+        // path clear that path's §8.2 counter.)
       }
       @packet.Chunk::ForwardTsn(ft) => {
         let can_recv_ft = match self.assoc_state {
@@ -1450,7 +1457,15 @@ fn Association::handle_packet_ex(
         match self.assoc_state {
           Established | ShutdownPending => {
             match self.send_q {
-              Some(sq) => sq.ack_up_to(peer_cum_tsn)
+              Some(sq) => {
+                let outcome = sq.ack_up_to(peer_cum_tsn)
+                if self.multihomed() {
+                  self.apply_sack_outcome(sq, {
+                    by_path: outcome,
+                    fast_rtx_paths: [],
+                  })
+                }
+              }
               None => ()
             }
             events.push(Event::PeerShutdown)
@@ -1460,7 +1475,15 @@ fn Association::handle_packet_ex(
           }
           ShutdownSent => {
             match self.send_q {
-              Some(sq) => sq.ack_up_to(peer_cum_tsn)
+              Some(sq) => {
+                let outcome = sq.ack_up_to(peer_cum_tsn)
+                if self.multihomed() {
+                  self.apply_sack_outcome(sq, {
+                    by_path: outcome,
+                    fast_rtx_paths: [],
+                  })
+                }
+              }
               None => ()
             }
             events.push(Event::PeerShutdown)
@@ -1471,7 +1494,15 @@ fn Association::handle_packet_ex(
           }
           ShutdownReceived => {
             match self.send_q {
-              Some(sq) => sq.ack_up_to(peer_cum_tsn)
+              Some(sq) => {
+                let outcome = sq.ack_up_to(peer_cum_tsn)
+                if self.multihomed() {
+                  self.apply_sack_outcome(sq, {
+                    by_path: outcome,
+                    fast_rtx_paths: [],
+                  })
+                }
+              }
               None => ()
             }
             self.check_shutdown_drain(now_ms)
@@ -1618,6 +1649,10 @@ pub fn Association::send(
   }
   match self.send_q {
     Some(sq) => {
+      // RFC 9260 §1.3/§7.3: fragment user messages by AMDCS — the smallest
+      // PMDCS over the destination paths (single-path mode: the default
+      // PMDCS; the configured max_payload_size cap still applies).
+      sq.am_dcs = self.am_dcs_value()
       sq.enqueue_message(payload, opts, now_ms)
       self.flush_send_queue(now_ms)
     }
@@ -1771,34 +1806,61 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
       match self.send_q {
         Some(sq) => {
           sq.check_timed_abandonments(now_ms)
-          match sq.t3_deadline_ms {
-            Some(deadline) =>
-              if now_ms >= deadline {
-                sq.on_t3_timeout(now_ms)
-                // RFC 9260 §8.2: a T3 expiry on the primary path charges the
-                // per-path error counter (INACTIVE at Path.Max.Retrans).
-                if self.multihomed() {
-                  match self.primary_path() {
-                    Some(p) => {
-                      let was = p.state
-                      p.on_t3_timeout(now_ms)
-                      note_path_transition(p, was, events)
+          self.drain_abandoned_flight(sq)
+          if self.multihomed() {
+            // Phase-B step 3: per-path T3-rtx deadlines (RFC 9260 §6.3.3 /
+            // §7.2.3 per-destination congestion response, §6.4 retransmission
+            // re-addressing). The association-level timer below stays the
+            // single-path engine.
+            for i = 0; i < self.paths.length(); i = i + 1 {
+              match self.paths[i].t3_deadline_ms {
+                Some(deadline) =>
+                  if now_ms >= deadline {
+                    self.handle_path_t3_expiry(sq, i, now_ms, events)
+                    // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive
+                    // T3 timeouts without peer response destroy the TCB. Any
+                    // SACK from the peer clears the counter (chaos 12).
+                    if sq.timeout_count() >= self.cfg.assoc_max_retransmits {
+                      self.terminate(
+                        "T3-rtx retransmission limit exceeded (Association.Max.Retrans)",
+                        false, events,
+                      )
+                      return events
                     }
-                    None => ()
+                  }
+                None => ()
+              }
+            }
+          } else {
+            match sq.t3_deadline_ms {
+              Some(deadline) =>
+                if now_ms >= deadline {
+                  sq.on_t3_timeout(now_ms)
+                  // RFC 9260 §8.2: a T3 expiry on the primary path charges the
+                  // per-path error counter (INACTIVE at Path.Max.Retrans).
+                  if self.multihomed() {
+                    match self.primary_path() {
+                      Some(p) => {
+                        let was = p.state
+                        p.on_t3_timeout(now_ms)
+                        note_path_transition(p, was, events)
+                      }
+                      None => ()
+                    }
+                  }
+                  // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive T3
+                  // timeouts without peer response destroy the TCB. Any SACK
+                  // from the peer clears the counter (chaos 12).
+                  if sq.timeout_count() >= self.cfg.assoc_max_retransmits {
+                    self.terminate(
+                      "T3-rtx retransmission limit exceeded (Association.Max.Retrans)",
+                      false, events,
+                    )
+                    return events
                   }
                 }
-                // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive T3
-                // timeouts without peer response destroy the TCB. Any SACK
-                // from the peer clears the counter (chaos 12).
-                if sq.timeout_count() >= self.cfg.assoc_max_retransmits {
-                  self.terminate(
-                    "T3-rtx retransmission limit exceeded (Association.Max.Retrans)",
-                    false, events,
-                  )
-                  return events
-                }
-              }
-            None => ()
+              None => ()
+            }
           }
         }
         None => ()

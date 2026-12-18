@@ -76,22 +76,33 @@ priv struct MhPair {
 /// - the handshake flows client:10.0.0.1 -> server:192.168.1.1;
 /// - fast timers (RTO 50 ms, HB.interval 20 ms) for simulation speed.
 fn mh_establish_pair() -> MhPair raise {
+  mh_establish_pair_cfg(20UL, 1200)
+}
+
+///|
+/// Parameterized pair builder (phase-B step 3): `hb_ms` sets HB.interval for
+/// both ends (large values silence the §8.3 engine for routed-data tests),
+/// `max_payload` sets the fragmentation cap so tests can pin the fragment
+/// size independently of the PMTU-derived AMDCS.
+fn mh_establish_pair_cfg(hb_ms : UInt64, max_payload : Int32) -> MhPair raise {
   let secret = b"mh-test-cookie-secret-32-bytes!!"
   let client_cfg = {
     ..@association.Config::default_client(5000U, 5001U, 0x11223344U, 100U),
     local_addresses: [mh_addr(10, 0, 0, 1), mh_addr(10, 0, 0, 2)],
-    hb_interval_ms: 20UL,
+    hb_interval_ms: hb_ms,
     rto_initial_ms: 50UL,
     rto_min_ms: 50UL,
+    max_payload_size: max_payload,
   }
   let server_cfg = {
     ..@association.Config::default_server(
       5001U, 5000U, 0xAABBCCDDU, 200U, secret,
     ),
     local_addresses: [mh_addr(192, 168, 1, 1), mh_addr(192, 168, 1, 2)],
-    hb_interval_ms: 20UL,
+    hb_interval_ms: hb_ms,
     rto_initial_ms: 50UL,
     rto_min_ms: 50UL,
+    max_payload_size: max_payload,
   }
   let client = @association.Association::new_client(client_cfg)
   let init_pkts = client.connect(0UL)
@@ -296,11 +307,8 @@ test "mh2: UNCONFIRMED path carries no data; nonce-checked HB-ACK confirms path"
   assert_true(b2_up)
   assert_eq(mh_path(client, 0).state, @association.PathStateKind::Inactive)
   assert_eq(mh_path(client, 1).state, @association.PathStateKind::Active)
-  // 5.4: with the primary path down, user data must not reach the wire.
-  client.send(b"data-must-not-fly", @association.SendOptions::reliable(0U), t)
-  assert_eq(client.poll_outbound_routed().length(), 0)
-  // The 8.3 engine keeps probing: every outbound packet is a HEARTBEAT
-  // bound to one of the two peer addresses.
+  // (a) The 8.3 engine keeps probing: with no user data queued, every
+  // outbound packet is a HEARTBEAT bound to one of the two peer addresses.
   let mut saw_hb = false
   while !saw_hb && t < 8000UL {
     t = t + 5UL
@@ -320,6 +328,16 @@ test "mh2: UNCONFIRMED path carries no data; nonce-checked HB-ACK confirms path"
     }
   }
   assert_true(saw_hb)
+  // (b) Phase-B step 3 (RFC 9260 §6.4.1): with the primary path down, user
+  // data fails over to the confirmed secondary (192.168.1.2) — the B-2
+  // interim suppression is superseded by the routed send (test b3-r1 pins
+  // the same contract).
+  client.send(b"data-failover", @association.SendOptions::reliable(0U), t)
+  let out = client.poll_outbound_routed()
+  assert_eq(out.length(), 1)
+  assert_eq(out[0].to, mh_addr(192, 168, 1, 2))
+  let dpkt = @packet.decode_packet(out[0].raw[:])
+  assert_true(dpkt.chunks[0] is @packet.Chunk::Data(_))
 }
 
 ///|

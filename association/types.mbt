@@ -44,6 +44,20 @@ pub const DEFAULT_MAX_MESSAGE_SIZE : Int32 = 65536
 pub const DEFAULT_HB_INTERVAL_MS : UInt64 = 30000UL
 
 ///|
+/// Association Maximum DATA Chunk Size (RFC 9260 §1.3/§7.3) applied when no
+/// peer path table exists (single-path degenerate mode): PMTU 1500 - 12
+/// (SCTP common header) - 12 (DATA chunk header) = 1476. SendQueue
+/// fragmentation uses `min(max_payload_size, AMDCS)`, so in single-path
+/// mode the v0.4.0 chunking is never changed by PMTU bookkeeping.
+pub const DEFAULT_AM_DCS : Int32 = 1476
+
+///|
+/// Lower bound applied when an ICMP Packet Too Big hint reduces a path's
+/// PMTU (RFC 9260 §7.3 PMTU Discovery): the classical SCTP minimum PMTU of
+/// 512 bytes (the floor Linux SCTP and usrsctp use as SCTP_MIN_PMTU).
+pub const MIN_PMTU : Int32 = 512
+
+///|
 /// Default Path.Max.Retrans (RFC 9260 §8.2 / §16: 5 attempts) — the per-path
 /// error threshold that marks a destination transport address INACTIVE.
 pub const DEFAULT_PATH_MAX_RETRANSMITS : Int32 = 5
