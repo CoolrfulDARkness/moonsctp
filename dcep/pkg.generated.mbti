@@ -1,0 +1,142 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "CoolrfulDARkness/moonsctp/dcep"
+
+import {
+  "CoolrfulDARkness/moonsctp/association",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const CH_PARTIAL_RELIABLE_REXMIT : Byte = b'\x01'
+
+pub const CH_PARTIAL_RELIABLE_REXMIT_UNORDERED : Byte = b'\x81'
+
+pub const CH_PARTIAL_RELIABLE_TIMED : Byte = b'\x02'
+
+pub const CH_PARTIAL_RELIABLE_TIMED_UNORDERED : Byte = b'\x82'
+
+pub const CH_RELIABLE : Byte = b'\x00'
+
+pub const CH_RELIABLE_UNORDERED : Byte = b'\x80'
+
+pub const MSG_DATA_CHANNEL_ACK : Byte = b'\x02'
+
+pub const MSG_DATA_CHANNEL_OPEN : Byte = b'\x03'
+
+pub const PPID_BINARY : UInt32 = 53
+
+pub const PPID_DCEP : UInt32 = 50
+
+pub const PPID_EMPTY_BINARY : UInt32 = 57
+
+pub const PPID_EMPTY_STRING : UInt32 = 56
+
+pub const PPID_STRING : UInt32 = 51
+
+pub fn channel_type_from_byte(Byte) -> ChannelType raise DcepError
+
+pub fn channel_type_to_byte(ChannelType) -> Byte
+
+pub fn decode_dcep(BytesView) -> DcepMessage raise DcepError
+
+pub fn encode_ack() -> Bytes
+
+pub fn encode_dcep(DcepMessage) -> Bytes raise DcepError
+
+pub fn encode_open(ChannelSpec) -> Bytes raise DcepError
+
+pub fn is_valid_utf8(Bytes) -> Bool
+
+pub fn to_send_options(UInt32, UInt32, ChannelSpec) -> @association.SendOptions
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror DcepError {
+  TooShort(Int32)
+  TrailingBytes(Int32)
+  UnknownMessageType(Byte)
+  UnknownChannelType(Byte)
+  InvalidUtf8(String)
+  InvalidField(String)
+  StreamExhausted
+  StreamCollision(UInt32)
+  UnknownChannel(UInt32)
+  InvalidChannelState(UInt32, String)
+  UnexpectedPpid(UInt32)
+  AssocFailed(String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ChannelInfo {
+  stream_id : UInt32
+  spec : ChannelSpec
+  state : ChannelState
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ChannelSpec {
+  channel_type : ChannelType
+  priority : UInt32
+  reliability_param : UInt32
+  label : Bytes
+  protocol : Bytes
+}
+pub fn ChannelSpec::partial_retransmit(Bytes, UInt32, protocol? : Bytes, priority? : UInt32, unordered? : Bool) -> Self
+pub fn ChannelSpec::partial_timed(Bytes, UInt32, protocol? : Bytes, priority? : UInt32, unordered? : Bool) -> Self
+pub fn ChannelSpec::reliable(Bytes, protocol? : Bytes, priority? : UInt32, unordered? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ChannelState {
+  Connecting
+  Open
+  Closed
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ChannelType {
+  Reliable
+  ReliableUnordered
+  PartialReliableRexmit
+  PartialReliableRexmitUnordered
+  PartialReliableTimed
+  PartialReliableTimedUnordered
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DataChannelEvent {
+  ChannelOpened(UInt32, ChannelSpec)
+  ChannelAcked(UInt32)
+  TextMessage(UInt32, Bytes)
+  BinaryMessage(UInt32, Bytes)
+}
+
+pub struct DataChannelManager {
+  // private fields
+}
+pub fn DataChannelManager::channel_count(Self) -> Int32
+pub fn DataChannelManager::channel_info(Self, UInt32) -> ChannelInfo?
+pub fn DataChannelManager::channel_state(Self, UInt32) -> ChannelState?
+pub fn DataChannelManager::close_channel(Self, UInt32) -> Unit raise DcepError
+pub fn DataChannelManager::handle_message(Self, @association.Association, @association.DeliveredMessage, UInt64) -> Array[DataChannelEvent] raise DcepError
+pub fn DataChannelManager::new(DtlsRole, max_streams? : UInt32) -> Self
+pub fn DataChannelManager::open_channel(Self, @association.Association, ChannelSpec, UInt64) -> UInt32 raise DcepError
+pub fn DataChannelManager::role(Self) -> DtlsRole
+pub fn DataChannelManager::send_binary(Self, @association.Association, UInt32, Bytes, UInt64) -> Unit raise DcepError
+pub fn DataChannelManager::send_string(Self, @association.Association, UInt32, Bytes, UInt64) -> Unit raise DcepError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DcepMessage {
+  Open(ChannelSpec)
+  Ack
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DtlsRole {
+  Client
+  Server
+}
+
+// Type aliases
+
+// Traits

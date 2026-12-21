@@ -1,0 +1,25 @@
+// Pure MoonBit JS ESM wire-bridge for live cross-implementation interop
+// against Go pion/sctp (RFC 9260 SCTP + RFC 8832 WebRTC DCEP).
+pkgtype(kind: "foreign_library")
+
+import {
+  "CoolrfulDARkness/moonsctp/association" @assoc,
+  "CoolrfulDARkness/moonsctp/dcep",
+}
+
+options(
+  link: {
+    "js": {
+      "exports": [
+        "peer_create",
+        "peer_on_packet",
+        "peer_open_channel",
+        "peer_send_string",
+        "peer_send_binary",
+        "peer_tick",
+        "peer_state",
+      ],
+      "format": "esm",
+    },
+  },
+)

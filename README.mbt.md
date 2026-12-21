@@ -1,19 +1,19 @@
 # moonsctp
 
-**纯 MoonBit 实现、Sans-I/O 架构的 IETF RFC 9260（SCTP）与 RFC 3758（PR-SCTP）多流可靠传输协议栈**
+**纯 MoonBit 实现、Sans-I/O 架构的 IETF RFC 9260（SCTP）、RFC 3758（PR-SCTP）与 RFC 8831/8832（WebRTC DataChannel / DCEP）多流可靠传输协议栈**
 
 > **「零 C/FFI」的准确表述**：项目源码零 C/FFI 绑定（不含 FFI 声明、不链接任何第三方 C 库）；native 产物仅链接 MoonBit 工具链自带的标准 runtime（含 socket/iocp 等运行时源）。
 
 > MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（4 路切片查表）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧 + RFC 9260 多宿主多路径管理与故障切换** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
 
-> **当前发布版本：`v0.5.1`（RFC 9260 多宿主阶段 B 收官 + 验收加固）**——包含双地址路径表、§5.4 路径验证、§6.4.1 故障切换、per-path 拥塞/PMTU、§10 ICMP 提示 API（已对齐 `moon 0.1.20261207` 零警告 ABI）与 `INIT_ACK` TLV 4B 填充边界加固，全仓测试 134 项。
+> **当前发布版本：`v0.6.0`（RFC 8831/8832 WebRTC DataChannel DCEP + Go `pion/sctp` 工业参考实现实时双向互操作）**——新增纯 MoonBit 零外部依赖 `dcep/` 子包（PPID 50/51/53/56/57、全部 6 类 `DATA_CHANNEL_OPEN`/`ACK` 编解码与 DTLS 角色奇偶流 `DataChannelManager`）及 Linux CI 实时 Go `github.com/pion/sctp` 双向实线互操作，全仓测试 **140 项**。
 
 - **在线零安装交互实验室（GitHub Pages）**：<https://coolrfuldarkness.github.io/moonsctp/>
   - 实时在浏览器本地运行编译自纯 MoonBit 的 `web_api` 状态机：调节丢包率与乱序开关对比 **4-Stream SCTP vs 单流 HOL 阻塞**、实测 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**、一键演练 **5 类红队安全攻防 + 基线对照（6 模式全量）与线级报文 Hex 检视**。
 - **安装使用（mooncakes.io）**：
   ```bash
-  moon add CoolrfulDARkness/moonsctp        # 最新版（当前 v0.5.1）
-  moon add CoolrfulDARkness/moonsctp@0.5.1  # 显式固定版本
+  moon add CoolrfulDARkness/moonsctp        # 最新版（当前 v0.6.0）
+  moon add CoolrfulDARkness/moonsctp@0.6.0  # 显式固定版本
   ```
 
 ---
@@ -35,6 +35,10 @@
   - **路由发送与故障切换**（§6.4、§6.4.1）：新数据走主路径、主路径失效自动切换 ACTIVE 备选、快速重传保持原路径、T3 重传在备选间轮转换址且 flightsize 电荷随块迁移；宿主侧 `handle_packet_from(raw, now, from)` + `poll_outbound_routed()` 逐包路由；
   - **per-path 拥塞控制与 PMTU**（§7.2、§7.3）：逐路径独立 cwnd/ssthresh/RTO/flightsize（SACK 按块归属路径更新、T3 故障折叠逐路径隔离）、AMDCS = min(PMDCS) 驱动分片、ICMP Packet Too Big 降级（`MIN_PMTU=512` 下限、不重分片已入队分片）与 §10 `handle_icmp_hint`（伪造嵌入包拒绝、unreachable T=1-ABORT）；
   - **ULP 路径控制 API**（§11.1.6/11.1.9/11.1.10/§14.3）：`set_primary` / `change_heartbeat` / `request_heartbeat` / `paths()` 快照 / `path_at` / `path_count` / `primary_path_index` / `matches_tcb`；§5.2.4 Restart 与 §8.4 OOTB 均具备多宿主维度（重启后路径表按握手地址重建；同时建连 Action B 收敛双地址对）。
+- **RFC 8831 / RFC 8832 WebRTC DataChannel 建连协议（`dcep/`，v0.6.0）**：
+  - 零外部依赖、三端全兼容，内置标准 WebRTC PPID（`50` DCEP / `51` String / `53` Binary / `56` Empty String / `57` Empty Binary）及全部 6 类通道模式（`0x00`/`0x80`/`0x01`/`0x81`/`0x02`/`0x82`）的精确 `DATA_CHANNEL_OPEN`/`ACK` 线级编解码与严格 RFC 3629 UTF-8 校验；
+  - `DataChannelManager` 按 RFC 8832 §6 DTLS 角色执行奇偶流分配（Client 偶数 / Server 奇数）、流碰撞拦截、自动回送 `DATA_CHANNEL_ACK`、RFC 8831 §6.6 空消息零字节哨兵处理，并将通道可靠性参数自动映射至 `@association.SendOptions`；
+  - 经 **`harness/pion_interop/`** 在 Linux CI 中与业界标准 Go WebRTC SCTP 实现 **`github.com/pion/sctp`** 实时完成双向 4-Way Cookie 握手、多流 DATA + SACK 及 RFC 8832 DCEP 实线互操作验证。
 
 ---
 
@@ -62,18 +66,23 @@ moon run cmd/main
 4. **15% 丢包 + 乱序 + 重复包混沌仿真**（20/20 多分片无损收敛）与 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**；
 5. 实时安全对抗演练：单比特 CRC-32C 篡改拦截、单比特 HMAC Cookie 篡改拦截、错 VTag 伪造 `ABORT` 静默免疫。
 
-### 3. 运行全量三端测试（134 项，0 警告）
+### 3. 运行全量三端测试（140 项，0 警告）
 ```bash
 moon test --target wasm -d
 moon test --target js -d
 moon test --target native -d   # Windows 下需先加载 VS MSVC vcvars64.bat
 ```
 
-### 4. 运行零依赖 Python RFC 9260 线级报文双向对拍
+### 4. 运行跨语言线级对拍（Python 独立解包器 + Go `pion/sctp` 实时双向互操作）
 ```bash
+# 4a. 零依赖 Python 独立 RFC 9260 解包器与按位 CRC-32C 双向对拍（10/10 PASSED）
 python harness/interop_wire.py
+
+# 4b. Go github.com/pion/sctp 工业参考实现实时双向互操作（Linux CI 自动执行，需 Go 1.22+ & Node 22+）
+moon build harness/pion_bridge --target js --release
+node harness/pion_interop/test_bridge.mjs
+(cd harness/pion_interop && go mod tidy && go run .)
 ```
-使用纯标准库 Python 3 独立实现的无表按位 Castagnoli CRC-32C 与 14 类 Chunk 字节级解包器，完成 **10/10 双向字节级互验**（含非 4 倍数载荷填充、TSN 回绕与规范重编码逐字节一致）。
 
 ### 5. 运行独立 RFC 6951 SCTP-over-UDP 真实 OS 套接字环回隧道（Native）
 独立子模块 [`examples/udp_tunnel/`](examples/udp_tunnel/README.md) 隔离引入 `moonbitlang/async`（核心库 `moon.mod` 始终保持**零外部依赖**），基于真实 `127.0.0.1` OS UDP 套接字（`UdpServer` / `UdpClient`）跑通无状态 4-Way Cookie 握手、Stream 0/1/2 并发有序/无序交付 + 丢包 3-SACK 快速重传、PR-SCTP `FORWARD_TSN` 跳帧、`HEARTBEAT` 保活与优雅 3-Way `SHUTDOWN`：
@@ -125,7 +134,7 @@ for pkt in client.poll_outbound() {
 
 以下为本机（Windows AMD64，MoonBit `moon 0.1.20261119` / `moonc v0.10.22`，MSVC `14.44`）12 项基准实测结果（可通过 `moon bench bench` 复现）：
 
-> **工具链版本记录**：CI 执行 `moon version --all` 记录实际版本；与本文档记录的 `0.1.20261119` 不一致时输出 `::warning::`（不阻断）。原因：MoonBit 官方分发只提供 `latest` 通道，无法固定安装指定版本。 截至 2026-11-30（历史 `v0.3.x` 阶段），CI 实际安装到的是 `moon 0.1.20261126`（`moonc v1.0.0-rc1`），当时 `moon fmt --check`、`.mbti` 契约校验、`moon check -d`、三端各 55 项测试与 Python 线级对拍全部通过。截至 2026-12-17，CI 实际安装到的是 `moon 0.1.20261207`（`moonc v1.0.0-rc2`）：`web_api/moon.pkg` 已按新版规范显式声明 `pkgtype(kind: "foreign_library")`，仓库 `NOTICE` 的 verbatim 块已同步刷新为该版本捆绑 moonbitlang/core 的 NOTICE（新增 `async/websocket/utf8_dfa.mbt` 的 UTF-8 DFA Zlib 署名），当前 `v0.5.1` 在新版工具链下 `moon fmt --check`、`moon check -d`、三端各 134/134 测试与 Python 线级对拍全部通过。
+> **工具链版本记录**：CI 执行 `moon version --all` 记录实际版本；与本文档记录的 `0.1.20261119` 不一致时输出 `::warning::`（不阻断）。原因：MoonBit 官方分发只提供 `latest` 通道，无法固定安装指定版本。 截至 2026-11-30（历史 `v0.3.x` 阶段），CI 实际安装到的是 `moon 0.1.20261126`（`moonc v1.0.0-rc1`），当时 `moon fmt --check`、`.mbti` 契约校验、`moon check -d`、三端各 55 项测试与 Python 线级对拍全部通过。截至 2026-12-17，CI 实际安装到的是 `moon 0.1.20261207`（`moonc v1.0.0-rc2`）：`web_api/moon.pkg` 已按新版规范显式声明 `pkgtype(kind: "foreign_library")`，仓库 `NOTICE` 的 verbatim 块已同步刷新为该版本捆绑 moonbitlang/core 的 NOTICE（新增 `async/websocket/utf8_dfa.mbt` 的 UTF-8 DFA Zlib 署名），当前 `v0.6.0` 在新版工具链下 `moon fmt --check`、`moon check -d`、三端各 140/140 测试、Python 线级对拍与 Linux Go `pion/sctp` 实时互操作全部通过。
 
 | # | 基准项 | Wasm (`mean ± σ`) | JS (`mean ± σ`) | Native MSVC (`mean ± σ`) |
 | :---: | :--- | ---: | ---: | ---: |
@@ -152,10 +161,11 @@ moonsctp/
 ├── cookie/              # 纯 MoonBit HMAC-SHA256 无状态抗 SYN Flood 状态 Cookie
 ├── packet/              # 12B 公共头 + 全部 14 类 RFC 9260/3758 Chunk + RFC 1982 序列算术
 ├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 22 大混沌网络仿真（含 7 项多宿主全链 chaos）+ 43 项安全对抗测试 + 9 项 RFC 9260 符合性表驱动测试 + 32 项多宿主专项测试
+├── dcep/                # RFC 8831/8832 WebRTC DataChannel Establishment Protocol (PPID 50/51/53/56/57 + 6 类通道编解码 + DataChannelManager)
 ├── web_api/             # 面向浏览器/JS ESM 的纯 MoonBit 实验室导出包 (HOL / PR-SCTP / 红队演练)
 ├── cmd/main/            # 5 阶段一键可运行实景演示 CLI
 ├── bench/               # 12 项三端性能基准套件 (moon bench)
-├── harness/             # 零依赖 Python 独立 RFC 9260 解包器与按位 CRC-32C 双向对拍
+├── harness/             # 零依赖 Python 独立 RFC 9260 解包器 (10/10) + Go pion/sctp 实时双向互操作桥接与套件 (pion_bridge/ + pion_interop/)
 ├── examples/
 │   ├── udp_tunnel/      # 独立 RFC 6951 SCTP-over-UDP 真实 OS 套接字环回隧道（Native moonbitlang/async）
 │   ├── web-demo/        # 零安装浏览器交互实验室 (GitHub Pages) + Node 22 ESM 冒烟脚本
@@ -164,7 +174,7 @@ moonsctp/
     ├── ARCHITECTURE.md      # 分层架构、RFC 9260/3758/1982 逐条款覆盖矩阵与范围边界
     ├── SECURITY_AUDIT.md    # 红队安全对抗审计与 7 项缺陷修复闭环实录
     ├── VERIFICATION_LOG.md  # 五层验证闭环、混沌仿真与双向线级对拍实录
-    └── ROADMAP.md           # 前瞻开发路线图 (v0.6.0 → v1.0.0+)
+    └── ROADMAP.md           # 前瞻开发路线图 (v0.7.0 → v1.0.0+)
 ```
 
 - 详细架构设计、RFC 逐条款覆盖矩阵与非目标边界说明：见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
@@ -199,8 +209,8 @@ moonsctp/
 - **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
 - **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
   1. **RFC 官方向量对拍**：RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`0xE3069283`、`0x46DD794E` 等；CRC-32C 算法见 RFC 9260 §6.8 / Appendix A）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
-  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **134/134** 通过，0 警告。
-  3. **跨语言独立对拍**：零依赖 `python harness/interop_wire.py` 用 Python 标准库独立实现无表按位 CRC-32C 与 RFC 9260 解包器，双向 **10/10 PASSED**，并对规范重编码做逐字节校验。
+  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **140/140** 通过，0 警告。
+  3. **跨语言与工业参考实现互操作**：零依赖 `python harness/interop_wire.py`（双向 **10/10 PASSED**）+ Linux CI 实时 Go `github.com/pion/sctp` 双向实线互操作（`harness/pion_interop/`，**2/2 套件 PASSED**）。
   4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。
 - **责任归属**：所有合入改动均经维护者审阅 diff 并通过上述门禁后才进入 `main`；AI 生成的内容不构成任何安全或正确性承诺，最终以测试与对拍结果为准。
 

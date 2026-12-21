@@ -254,3 +254,37 @@ jobs:
           moon update
           moon check --target native -d
           moon test --target native -d
+
+  pion-sctp-interop:
+    name: Go pion/sctp Live Wire Interop (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Install MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build moonsctp JS ESM wire bridge
+        run: moon build harness/pion_bridge --target js --release
+
+      - name: Verify Node.js JSON-line pipe bridge
+        run: node harness/pion_interop/test_bridge.mjs
+
+      - name: Run live bidirectional Go pion/sctp <-> moonsctp wire interop
+        working-directory: harness/pion_interop
+        run: |
+          go mod tidy
+          go run .

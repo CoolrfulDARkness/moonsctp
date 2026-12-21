@@ -1,7 +1,7 @@
 # MoonSCTP 架构设计与安全规范说明
 
 > 模块名：`CoolrfulDARkness/moonsctp`  
-> 目标标准：IETF **RFC 9260**（SCTP）、**RFC 3758**（PR-SCTP 部分可靠传输扩展）、**RFC 1982**（Serial Number Arithmetic）、**RFC 4231**（HMAC-SHA256）  
+> 目标标准：IETF **RFC 9260**（SCTP）、**RFC 3758**（PR-SCTP 部分可靠传输扩展）、**RFC 8831 / RFC 8832**（WebRTC DataChannel & DCEP）、**RFC 1982**（Serial Number Arithmetic）、**RFC 4231**（HMAC-SHA256）  
 > 核心定位：**纯 MoonBit、零外部依赖、零 FFI、Sans-I/O** 的多流、消息导向、可配置部分可靠传输层协议栈（覆盖 WebRTC DataChannel 底层传输语义），同一套代码零修改编译运行于 `wasm` / `js` / `native` 三端。
 
 ---
@@ -14,9 +14,10 @@
 flowchart TD
     subgraph App["应用 / 演示 / 验证与基准层"]
         ROOT["moonsctp (root facade)"]
+        DCEP["dcep (RFC 8831/8832 WebRTC DataChannel DCEP)"]
         CMD["cmd/main (5-Stage CLI Demo)"]
         BENCH["bench (12-Case moon bench)"]
-        HARNESS["harness (Python RFC 9260 Wire Interop)"]
+        HARNESS["harness (Python RFC 9260 + Go pion/sctp Live Interop)"]
         WEBAPI["web_api (浏览器实验室 ESM 导出)"]
     end
 
@@ -37,6 +38,7 @@ flowchart TD
     ROOT --> COOKIE
     ROOT --> PKT
     ROOT --> CRC
+    DCEP --> ASSOC
     CMD --> ROOT
     CMD --> ASSOC
     CMD --> PKT
@@ -74,6 +76,7 @@ flowchart TD
 | `cookie` | 无 | `COOKIE_WIRE_LEN_V1`（64B v1，向后兼容）、`COOKIE_WIRE_LEN`（76B format v2）、`COOKIE_FORMAT_V2`、`CookieError`（`InvalidLength`/`InvalidMac`/`Expired`）、`CookiePayload`（11 字段，含 `format_version` 与 Tie-Tags）、`sha256`、`hmac_sha256`、`ct_eq`、`seal_cookie`、`open_cookie` | 零依赖；`open_cookie` 先校验长度（v1/v2 双格式兼容）、再恒定时间验 HMAC、再校生命周期；v2 载荷携带 RFC 9260 §5.2.2 Tie-Tags |
 | `packet` | `crc32c` | 14 项 `CHUNK_*` 常量、4 项 `FLAG_DATA_*` 常量、`COMMON_HEADER_LEN`（12B）、`PacketError`（8 变体）、`Packet`、`Chunk`（14 类变体）及各 Chunk 结构体、`encode_packet`、`decode_packet`、RFC 1982 `tsn_lt`/`tsn_le`/`tsn_gt`/`tsn_ge`/`tsn_diff`/`ssn_lt`/`ssn_le`/`ssn_inc` | 纯无状态线级编解码，严格校验小端 CRC-32C、4B 边界与未知 Chunk 策略 |
 | `association` | `cookie`, `packet`, `crc32c` | `DEFAULT_*` 常量（含 §16 的 `DEFAULT_RTO_MIN_MS=1000`、`DEFAULT_MAX_INIT_RETRANSMITS=8`、`DEFAULT_ASSOC_MAX_RETRANSMITS=10`、`DEFAULT_MAX_BURST=4`、阶段 B 的 `DEFAULT_PATH_MAX_RETRANSMITS=5`、`DEFAULT_HB_INTERVAL_MS=30000`、`DEFAULT_AM_DCS=1476`、`MIN_PMTU=512`）、`AssocError`（6 变体）、`AssocState`（8 状态）、`ReliabilityPolicy`（`Reliable`/`MaxRetransmits`/`TimedMs`）、`SendOptions`、`DeliveredMessage`、`Event`（9 变体，含 `Restart`/`PathActive`/`PathInactive`）、`Config`（`default_client`/`default_server`，含多宿主字段 `local_addresses`/`hb_interval_ms`/`path_max_retrans`）、`PathState`/`PathStateKind`、`RoutedPacket`、`AssocStats`、`Association`（`new_client`/`new_server`/`process_stateless_init`/`connect`/`handle_packet`/`handle_packet_from`/`handle_ootb`/`send`/`send_heartbeat`/`tick`/`poll_outbound`/`poll_outbound_routed`/`set_primary`/`paths`/`path_at`/`path_count`/`primary_path_index`/`matches_tcb`/`handle_icmp_hint`/`change_heartbeat`/`request_heartbeat`/`shutdown`/`abort`/`state`/`stats`）、`path_new` | `Association` 全部内部状态字段（发送队列、接收队列、`cookie_secret`、重放缓存、拥塞窗口、RTO、路径表）严格 `priv` 隐藏（`// private fields`） |
+| `dcep` | `association` | RFC 8831 PPID 常量（`PPID_DCEP=50`、`PPID_STRING=51`、`PPID_BINARY=53`、`PPID_EMPTY_STRING=56`、`PPID_EMPTY_BINARY=57`）、RFC 8832 全部 6 类 `ChannelType`（`0x00`/`0x80`/`0x01`/`0x81`/`0x02`/`0x82`）、`DtlsRole`、`ChannelState`、`ChannelSpec`、`DcepMessage`、`ChannelInfo`、`DataChannelEvent`、`DcepError`、`encode_open`/`encode_ack`/`encode_dcep`/`decode_dcep`/`is_valid_utf8`/`to_send_options`、`DataChannelManager`（`new`/`open_channel`/`handle_message`/`send_string`/`send_binary`/`close_channel`/`channel_info`/`channel_state`/`channel_count`） | 零外部依赖；`DataChannelManager` 全部内部字段严格 `priv` 隐藏（`// private fields`），强制 RFC 3629 UTF-8 校验、精确帧长校验与流 ID 碰撞拦截 |
 | `moonsctp`（根门面） | `association`, `cookie`, `packet`, `crc32c` | 顶层便捷入口：`crc32c`、`seal_cookie`、`open_cookie`、`encode_packet`、`decode_packet`、`new_client`、`new_server`、`process_stateless_init`、`client_config`、`server_config`、`reliable_opts`、`unordered_opts`、`partial_retransmit_opts`、`partial_timed_opts`、`run_handshake_loop` | 面向 `mooncakes.io` 用户的低门槛统一导入面 |
 
 ---
@@ -110,6 +113,7 @@ flowchart TD
 | **RFC 9260 §10** | ICMP Handling（Packet Too Big / Unreachable，Sans-I/O 提示 API） | `association/multihoming_send.mbt` | 宿主解码 ICMP 后调用 `handle_icmp_hint(embedded, dest_unreachable, pmtu_hint, now_ms)`：嵌入包校验仅 8 字节公共头起（端口 demux + §8.5 Verification Tag demux），伪造/截断引用静默丢弃；CRC 可解析引用按 DATA TSN 经发送队列映射到归属路径，截断引用（合法 8 字节 ICMP 最小引用）回退主路径；`dest_unreachable=true`（定位到本关联的 Protocol/Destination Unreachable）按 T=1-ABORT 语义销毁 TCB 并上报 `Event::Aborted`（不发线上 ABORT）；关闭态幂等 |
 | **RFC 9260 §14.3** | Per Transport Address Data（路径状态机与可观测快照） | `association/path.mbt`, `association/multihoming_send.mbt` | 每路径维护 §14.3 全量字段：state（UNCONFIRMED/ACTIVE/INACTIVE）、Error Count/Threshold、cwnd/ssthresh/partial_bytes_acked、§6.3.1 SRTT/RTTVAR/RTO（C1-C7/G1 整数运算）、PMTU/PMDCS、flightsize（§6.4 迁移电荷）、T3/HB 计时器与退避档；`paths()` 输出 (token, 状态, 错误数, RTO, cwnd) 快照；§5.2.4 Action A 重启与 Action B 冲突按握手地址重建路径表（拥塞状态复位 §7.2.1 初值） |
 | **RFC 3758 §3.1 / §3.2 / §3.3 / §3.5 / §3.6** | PR-SCTP 部分可靠传输与 `FORWARD_TSN` (`0xC0`) 跳帧 | `packet/chunks.mbt`, `association/send_queue.mbt`, `association/recv_queue.mbt` | `INIT`/`INIT_ACK` 协商 `Forward-TSN-Supported` TLV（`0xC000`）；支持 `MaxRetransmits(n)`（最大重传次数）与 `TimedMs(ms)`（生存时长）两类放弃策略，超限后整消息放弃并发送 `FORWARD_TSN` 推进接收端 `cum_tsn_ack` 与受影响流的 `next_ssn`；多宿主模式下放弃释放的 flightsize 电荷同步从归属路径扣除（§6.4） |
+| **RFC 8831 §6.6 / §8 & RFC 8832 §5.1 / §5.2 / §6** | WebRTC DataChannel PPID 与 DCEP 通道建连协议（`DATA_CHANNEL_OPEN` / `ACK`） | `dcep/types.mbt`, `dcep/codec.mbt`, `dcep/manager.mbt`, `dcep/dcep_test.mbt` | 完整覆盖标准 PPID（`50`/`51`/`53`/`56`/`57`）与 6 类通道模式（`0x00`/`0x80`/`0x01`/`0x81`/`0x02`/`0x82`）；严格 RFC 3629 UTF-8 与精确帧长校验（拒截断/尾随垃圾/未知类型）；DTLS 角色奇偶流分配（Client 偶数 `0,2,4...` / Server 奇数 `1,3,5...`）与流碰撞拦截；自动映射至 `@association.SendOptions`（含 RFC 8831 §6.6 空消息单零字节哨兵），并经 Go `github.com/pion/sctp` 实时双向实线互操作验证 |
 | **RFC 1982 §2 / §3.1 / §3.2** | 32-bit TSN 与 16-bit SSN 回绕安全序列算术 | `packet/serial.mbt` | 完整支持 `0xFFFFFFFF -> 0x00000000`（TSN）与 `0xFFFF -> 0x0000`（SSN）无缝回绕，并严格遵守 $2^{31}$ / $2^{15}$ 边界不可比语义 |
 
 ### 2.2 明确不在本期范围内的非目标边界（Scope Boundaries）

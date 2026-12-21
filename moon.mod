@@ -1,6 +1,6 @@
 name = "CoolrfulDARkness/moonsctp"
 
-version = "0.5.1"
+version = "0.6.0"
 
 readme = "README.mbt.md"
 
@@ -23,4 +23,4 @@ keywords = [
 
 preferred_target = "wasm"
 
-description = "Pure MoonBit, zero-FFI, Sans-I/O IETF RFC 9260 SCTP and RFC 3758 PR-SCTP multi-stream reliable transport protocol stack with RFC 9260 multi-homing path management and failover, Castagnoli CRC-32C, stateless HMAC-SHA256 cookie handshake, and deterministic chaos simulator."
+description = "Pure MoonBit, zero-FFI, Sans-I/O IETF RFC 9260 SCTP, RFC 3758 PR-SCTP, and RFC 8831/8832 WebRTC DataChannel (DCEP) multi-stream reliable transport stack with multi-homing path management/failover, Castagnoli CRC-32C, stateless HMAC-SHA256 cookie handshake, and live Go pion/sctp wire interop."

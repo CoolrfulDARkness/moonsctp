@@ -1,0 +1,6 @@
+// IETF RFC 8831 / RFC 8832 WebRTC DataChannel Establishment Protocol (DCEP)
+// Pure MoonBit, zero external dependencies, Sans-I/O over @association.
+
+import {
+  "CoolrfulDARkness/moonsctp/association" @assoc,
+}

@@ -10,6 +10,7 @@
 - 无状态 Cookie 层：`cookie/hmac_sha256.mbt`（纯 MoonBit HMAC-SHA256 抗 SYN Flood 76B format-v2 状态 Cookie，64B v1 向后兼容，无短路恒定时间 `ct_eq`）
 - 线格式编解码层：`packet/`（12B 公共头 + 全部 14 类 Chunk + IPv4/IPv6 地址 TLV + RFC 1982 序列算术）
 - Sans-I/O 关联与多宿主状态机：`association/assoc.mbt`、`association/ootb.mbt`、`association/send_queue.mbt`、`association/recv_queue.mbt`、`association/path.mbt`、`association/multihoming.mbt`、`association/multihoming_send.mbt`
+- WebRTC DataChannel 信令层（`v0.6.0`）：`dcep/types.mbt`、`dcep/codec.mbt`、`dcep/manager.mbt`（RFC 8831/8832 DCEP + 严格 RFC 3629 UTF-8 校验）
 
 ---
 
@@ -34,12 +35,14 @@
 - **§5.4 路径验证防盲反射攻击（`association/multihoming.mbt`）**：未确认对端地址在收到合法 `HEARTBEAT_ACK` 前严格处于 `UNCONFIRMED` 态且不承载任何 DATA；探测载荷为 64-bit `HMAC-SHA256(cookie_key, token || be64(hb_counter))[0..8]`，`hb_outstanding` 设 64 条 FIFO 上限并以 `@cookie.ct_eq` 恒定时间比对；路径表设 `MAX_PATHS = 16` 防 OOM 上限。
 - **§10 ICMP 提示抗伪造校验（`association/multihoming_send.mbt`）**：`handle_icmp_hint` 强制校验嵌入 SCTP 报文头部（至少 8 字节）的源/目的端口与对端 `peer_vtag`（非零且精确匹配），任何伪造或截断越界引用静默丢弃；Packet Too Big 仅下调归属路径 PMTU 并钳位至 `MIN_PMTU = 512`。
 - **线级 TLV 对齐加固（`v0.5.1`）**：修复 `packet/chunks.mbt` 中 `INIT_ACK` 在 `forward_tsn_supported == false` 且含 `unrecognized_params` 时对非 4 字节对齐 State Cookie 漏填 4B 填充的边界缺陷并固化单测回归。
+- **RFC 8831/8832 WebRTC DCEP 边界加固（`v0.6.0`）**：`dcep/codec.mbt` 强制精确帧长（拒绝截断与尾随垃圾字节）、未知消息/通道类型拒绝及严格 RFC 3629 UTF-8 校验（拒绝过长编码、UTF-16 代理项 `U+D800..U+DFFF` 及超范围码位）；`dcep/manager.mbt` 将 `DataChannelManager` 内部字段严格 `priv` 封装，按 RFC 8832 §6 DTLS 角色奇偶流分配并在活跃流遭遇冲突 `DATA_CHANNEL_OPEN` 时抛出 `StreamCollision`。
 
 ---
 
-## 当前验证门禁结果（`v0.5.1`）
+## 当前验证门禁结果（`v0.6.0`）
 
 - `moon fmt --check` & `moon check -d`：**0 warnings, 0 errors**（含 `moon info` 零 `.mbti` 漂移）
-- `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**134/134 PASS**（含 **43 项独立安全对抗测试** + **22 大混沌网络仿真** + **9 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试** + **16 项 Layer 1 向量/编解码单测** + **3 项跨语言生成向量** + **9 项根门面/Web API/基准自检**）
+- `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**140/140 PASS**（含 **43 项独立安全对抗测试** + **22 大混沌网络仿真** + **9 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试** + **5 项 RFC 8831/8832 DCEP 测试** + **16 项 Layer 1 向量/编解码单测** + **4 项跨语言/桥接向量** + **9 项根门面/Web API/基准自检**）
 - `python harness/interop_wire.py`：**10/10 PASSED**（零依赖 Python 独立 RFC 9260 解包器与无表按位 CRC-32C 双向对拍）
+- Go `github.com/pion/sctp` 实时双向线级互操作（Linux CI `pion-sctp-interop`）：**2/2 BIDIRECTIONAL SUITES PASSED**（4-Way Cookie 握手 + 多流 DATA/SACK + RFC 8832 DCEP `DATA_CHANNEL_OPEN`/`ACK`）
 - GitHub Actions CI（Linux + Windows MSVC）：**100% PASS**

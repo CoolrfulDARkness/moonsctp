@@ -7,6 +7,6 @@ preferred_target = "native"
 description = "Standalone RFC 6951 SCTP-over-UDP real OS loopback tunnel using CoolrfulDARkness/moonsctp and moonbitlang/async."
 
 import {
-  "CoolrfulDARkness/moonsctp@0.5.1",
+  "CoolrfulDARkness/moonsctp@0.6.0",
   "moonbitlang/async@0.22.10",
 }
