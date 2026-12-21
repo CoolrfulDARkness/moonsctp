@@ -198,36 +198,9 @@ fn SendQueue::enqueue_message(
 
   let total_len = payload.length()
   if total_len == 0 {
-    let tsn = self.next_tsn
-    self.next_tsn = self.next_tsn + 1U
-    self.queue.push({
-      msg_id,
-      chunk: {
-        tsn,
-        stream_id: opts.stream_id,
-        stream_seq: ssn,
-        ppid: opts.ppid,
-        unordered: opts.unordered,
-        beginning: true,
-        ending: true,
-        immediate: false,
-        payload: b"",
-      },
-      reliability: opts.reliability,
-      created_ms: now_ms,
-      sent: false,
-      acked: false,
-      abandoned: false,
-      in_flight: false,
-      tx_count: 0,
-      last_sent_ms: 0UL,
-      missing_reports: 0,
-      needs_retransmit: false,
-      fast_rtx_done: false,
-      last_dest: b"",
-      rtx_is_t3: false,
-    })
-    return
+    raise PacketError(
+      "RFC 9260 §3.3.1: DATA chunk user payload must not be empty",
+    )
   }
 
   let mut offset = 0
@@ -532,10 +505,18 @@ fn SendQueue::on_sack(
       if !c.acked {
         c.acked = true
         c.needs_retransmit = false
-        if c.in_flight {
-          c.in_flight = false
+        let was_in_flight = c.in_flight
+        c.in_flight = false
+        if was_in_flight {
           bytes_newly_acked = bytes_newly_acked +
             max_int(1, c.chunk.payload.length())
+        }
+        // RFC 9260 §6.4 flightsize conservation: every chunk with
+        // `c.sent && !c.abandoned` holds exactly one charge on `c.last_dest`,
+        // even if temporarily marked `needs_retransmit = true` (which clears
+        // `in_flight` without decrementing PathState.flightsize). Release that
+        // charge unconditionally upon first acknowledgement.
+        if c.sent && !c.abandoned {
           acked_by_path.push(
             (c.last_dest, max_int(1, c.chunk.payload.length())),
           )
@@ -574,10 +555,13 @@ fn SendQueue::on_sack(
         if !c.acked {
           c.acked = true
           c.needs_retransmit = false
-          if c.in_flight {
-            c.in_flight = false
+          let was_in_flight = c.in_flight
+          c.in_flight = false
+          if was_in_flight {
             bytes_newly_acked = bytes_newly_acked +
               max_int(1, c.chunk.payload.length())
+          }
+          if c.sent && !c.abandoned {
             acked_by_path.push(
               (c.last_dest, max_int(1, c.chunk.payload.length())),
             )

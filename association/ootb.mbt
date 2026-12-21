@@ -37,6 +37,9 @@ pub fn handle_ootb(
   if pkt.dst_port != cfg.local_port || pkt.src_port == 0U {
     return None
   }
+  if pkt.chunks.length() == 0 {
+    return None
+  }
   // Step 2 (§8.4): any ABORT chunk — silently discard, no further action.
   for i = 0; i < pkt.chunks.length(); i = i + 1 {
     if pkt.chunks[i] is @packet.Chunk::Abort(_, _) {

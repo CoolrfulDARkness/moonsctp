@@ -1,6 +1,6 @@
 # MoonSCTP 前瞻开发路线图（Roadmap: `v0.7.0 → v1.0.0+`）
 
-本路线图严格仅记录尚未进入主干的后续演进方向与验收门禁（已交付的 `v0.4.0` 阶段 A 核心符合性、`v0.5.0`/`v0.5.1` 阶段 B 多宿主里程碑与 `v0.6.0` RFC 8831/8832 WebRTC DataChannel DCEP + Go `pion/sctp` 实时双向互操作详见 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) 与 [`docs/VERIFICATION_LOG.md`](VERIFICATION_LOG.md)），便于后续开发者或 AI 工程会话按阶段接续推进，同时始终守住核心协议栈（`crc32c`、`cookie`、`packet`、`association`、`dcep`）**零外部依赖、零 FFI、三端全兼容**的架构底线。
+本路线图严格仅记录尚未进入主干的后续演进方向与验收门禁（已交付的 `v0.4.0` 阶段 A 核心符合性、`v0.5.0`/`v0.5.1` 阶段 B 多宿主里程碑与 `v0.6.0`/`v0.6.1` RFC 8831/8832 WebRTC DataChannel DCEP + Go `pion/sctp` 实时双向互操作及红队安全加固详见 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) 与 [`docs/VERIFICATION_LOG.md`](VERIFICATION_LOG.md)），便于后续开发者或 AI 工程会话按阶段接续推进，同时始终守住核心协议栈（`crc32c`、`cookie`、`packet`、`association`、`dcep`）**零外部依赖、零 FFI、三端全兼容**的架构底线。
 
 ---
 

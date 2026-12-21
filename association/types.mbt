@@ -46,10 +46,10 @@ pub const DEFAULT_HB_INTERVAL_MS : UInt64 = 30000UL
 ///|
 /// Association Maximum DATA Chunk Size (RFC 9260 §1.3/§7.3) applied when no
 /// peer path table exists (single-path degenerate mode): PMTU 1500 - 12
-/// (SCTP common header) - 12 (DATA chunk header) = 1476. SendQueue
+/// (SCTP common header) - 16 (DATA chunk header per §3.3.1) = 1472. SendQueue
 /// fragmentation uses `min(max_payload_size, AMDCS)`, so in single-path
 /// mode the v0.4.0 chunking is never changed by PMTU bookkeeping.
-pub const DEFAULT_AM_DCS : Int32 = 1476
+pub const DEFAULT_AM_DCS : Int32 = 1472
 
 ///|
 /// Lower bound applied when an ICMP Packet Too Big hint reduces a path's

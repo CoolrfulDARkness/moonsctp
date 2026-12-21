@@ -153,7 +153,13 @@ fn Association::drain_abandoned_flight(
   for i = 0; i < drops.length(); i = i + 1 {
     let (tok, size) = drops[i]
     match self.find_path_idx(tok) {
-      Some(j) => self.paths[j].on_flightsize_change(-size)
+      Some(j) => {
+        self.paths[j].on_flightsize_change(-size)
+        if self.paths[j].flightsize == 0 {
+          self.paths[j].t3_deadline_ms = None
+          self.paths[j].partial_bytes_acked = 0
+        }
+      }
       None => ()
     }
   }
@@ -431,8 +437,8 @@ pub fn Association::handle_icmp_hint(
           let hinted = if hint < MIN_PMTU { MIN_PMTU } else { hint }
           if hinted < p.pmtu {
             p.pmtu = hinted
-            // PMDCS = PMTU - 12 (SCTP common header) - 12 (DATA chunk header).
-            p.pmdcs = max_int(p.pmtu - 24, 4)
+            // PMDCS = PMTU - 12 (SCTP common header) - 16 (DATA chunk header, RFC 9260 §3.3.1).
+            p.pmdcs = max_int(p.pmtu - 28, 4)
             // Mark the affected unacknowledged fragments (payload larger
             // than the new PMDCS) for retransmission (§7.3). Queued
             // fragments are not re-fragmented in this phase — the flush

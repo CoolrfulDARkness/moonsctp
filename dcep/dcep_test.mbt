@@ -325,9 +325,9 @@ test "RFC 8832 §6 DTLS-role odd/even stream allocation, collision detection, an
   assert_eq(srv_ack_s1, [@dcep.ChannelAcked(1U)])
   assert_eq(s_mgr.channel_state(1U), Some(@dcep.Open))
 
-  // Collision guard: injecting a duplicate OPEN on active stream 0 raises StreamCollision
+  // Collision guard: injecting a duplicate peer-parity OPEN on active stream 1 raises StreamCollision
   let dup_open : @assoc.DeliveredMessage = {
-    stream_id: 0U,
+    stream_id: 1U,
     ppid: @dcep.PPID_DCEP,
     unordered: false,
     payload: @dcep.encode_open(@dcep.ChannelSpec::reliable(b"glare")),
@@ -336,7 +336,7 @@ test "RFC 8832 §6 DTLS-role odd/even stream allocation, collision detection, an
     ignore(c_mgr.handle_message(client, dup_open, 160UL))
     false
   } catch {
-    @dcep.StreamCollision(0U) => true
+    @dcep.StreamCollision(1U) => true
     _ => false
   }
   assert_true(collided)
@@ -590,4 +590,152 @@ test "WebRTC DataChannel chaos simulation: 15% loss + reorder across reliable ch
   assert_eq(got_chat, expected_chat)
   assert_eq(got_bin.length(), 8)
   assert_true(got_game.length() > 0)
+}
+
+///|
+test "v0.6.1 Red-Team DCEP regressions: P1-1 Connecting U=0 & implicit open, P1-2 reuse/no-leak, P1-3 parity/U=0, P2-1 strict empty sentinels" {
+  let (client, server) = dcep_setup_pair()
+  let c_mgr = @dcep.DataChannelManager::new(@dcep.Client, max_streams=4U)
+  let s_mgr = @dcep.DataChannelManager::new(@dcep.Server, max_streams=4U)
+
+  // P1-2 (no leak on AssocFailed): opening on a Closed association fails
+  // without consuming stream 0.
+  let closed_c = @assoc.Association::new_client(
+    @assoc.Config::default_client(5000U, 5000U, 0x99999999U, 1U),
+  )
+  let failed_open = try {
+    ignore(
+      c_mgr.open_channel(closed_c, @dcep.ChannelSpec::reliable(b"fail"), 1UL),
+    )
+    false
+  } catch {
+    @dcep.AssocFailed(_) => true
+    _ => false
+  }
+  assert_true(failed_open)
+
+  // Stream 0 must still be allocated next on the Established association!
+  let u_spec = @dcep.ChannelSpec::reliable(b"unord", unordered=true)
+  let s0 = c_mgr.open_channel(client, u_spec, 10UL)
+  assert_eq(s0, 0U)
+  assert_eq(c_mgr.channel_state(0U), Some(@dcep.Connecting))
+
+  // P1-1: While Connecting, even an unordered channel MUST emit U=0 on wire!
+  // Byte 13 of a single-DATA SCTP packet is the DATA chunk flags byte (bit 2 = 0x04 = U-bit).
+  let _ = client.poll_outbound() // drain OPEN
+  c_mgr.send_string(client, 0U, b"while-connecting", 11UL)
+  let conn_pkts = client.poll_outbound()
+  assert_eq(conn_pkts.length(), 1)
+  assert_eq(conn_pkts[0][13].to_int() & 0x04, 0)
+
+  // P1-1 implicit open: receiving peer user data on Connecting stream 0
+  // transitions Connecting -> Open.
+  let implicit_msg : @assoc.DeliveredMessage = {
+    stream_id: 0U,
+    ppid: @dcep.PPID_STRING,
+    unordered: false,
+    payload: b"peer-data-opens",
+  }
+  let imp_evs = c_mgr.handle_message(client, implicit_msg, 12UL)
+  assert_eq(imp_evs, [@dcep.TextMessage(0U, b"peer-data-opens")])
+  assert_eq(c_mgr.channel_state(0U), Some(@dcep.Open))
+
+  // Once Open, unordered channel emits U=1 (bit 2 = 0x04) on wire!
+  c_mgr.send_string(client, 0U, b"now-open", 13UL)
+  let open_pkts = client.poll_outbound()
+  assert_eq(open_pkts.length(), 1)
+  assert_eq(open_pkts[0][13].to_int() & 0x04, 0x04)
+
+  // P1-2 stream reuse: max_streams=4 gives Client {0, 2}. Open 2, close 0 & 2,
+  // then re-open -> reuses stream 0 cleanly!
+  let s2 = c_mgr.open_channel(client, @dcep.ChannelSpec::reliable(b"c2"), 14UL)
+  assert_eq(s2, 2U)
+  c_mgr.close_channel(0U)
+  c_mgr.close_channel(2U)
+  let reused = c_mgr.open_channel(
+    client,
+    @dcep.ChannelSpec::reliable(b"reused"),
+    15UL,
+  )
+  assert_eq(reused, 0U)
+  let _ = client.poll_outbound()
+
+  // P1-3: reject U=1 on incoming PPID_DCEP and wrong DTLS-role parity on OPEN
+  let u1_dcep : @assoc.DeliveredMessage = {
+    stream_id: 1U,
+    ppid: @dcep.PPID_DCEP,
+    unordered: true,
+    payload: @dcep.encode_open(@dcep.ChannelSpec::reliable(b"bad-u")),
+  }
+  let rejected_u1 = try {
+    ignore(c_mgr.handle_message(client, u1_dcep, 20UL))
+    false
+  } catch {
+    @dcep.InvalidField(_) => true
+    _ => false
+  }
+  assert_true(rejected_u1)
+
+  let wrong_parity : @assoc.DeliveredMessage = {
+    stream_id: 2U, // even -> Client parity, invalid for incoming OPEN to Client
+    ppid: @dcep.PPID_DCEP,
+    unordered: false,
+    payload: @dcep.encode_open(@dcep.ChannelSpec::reliable(b"wrong-parity")),
+  }
+  let rejected_parity = try {
+    ignore(c_mgr.handle_message(client, wrong_parity, 21UL))
+    false
+  } catch {
+    @dcep.InvalidField(_) => true
+    _ => false
+  }
+  assert_true(rejected_parity)
+
+  // P2-1: strict RFC 8831 §6.6 empty sentinels & non-empty PPID 51/53 checks
+  ignore(
+    s_mgr.handle_message(
+      server,
+      {
+        stream_id: 0U,
+        ppid: @dcep.PPID_DCEP,
+        unordered: false,
+        payload: @dcep.encode_open(@dcep.ChannelSpec::reliable(b"sentinel")),
+      },
+      22UL,
+    ),
+  )
+  let bad_sentinels : Array[@assoc.DeliveredMessage] = [
+    {
+      stream_id: 0U,
+      ppid: @dcep.PPID_EMPTY_STRING,
+      unordered: false,
+      payload: b"\x01",
+    },
+    {
+      stream_id: 0U,
+      ppid: @dcep.PPID_EMPTY_STRING,
+      unordered: false,
+      payload: b"\x00\x00",
+    },
+    {
+      stream_id: 0U,
+      ppid: @dcep.PPID_EMPTY_BINARY,
+      unordered: false,
+      payload: b"",
+    },
+    { stream_id: 0U, ppid: @dcep.PPID_STRING, unordered: false, payload: b"", },
+    { stream_id: 0U, ppid: @dcep.PPID_BINARY, unordered: false, payload: b"", },
+  ]
+  for i = 0; i < bad_sentinels.length(); i = i + 1 {
+    let rejected = try {
+      ignore(
+        s_mgr.handle_message(server, bad_sentinels[i], 30UL + i.to_uint64()),
+      )
+      false
+    } catch {
+      @dcep.InvalidField(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
 }

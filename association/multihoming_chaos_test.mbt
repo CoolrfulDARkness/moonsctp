@@ -908,7 +908,7 @@ test "chaos 21: T3 on path 2 collapses only path 2; path 1 congestion state unto
   let b1 = mh_addr(192, 168, 1, 1)
   let b2 = mh_addr(192, 168, 1, 2)
   // Message 1 on path 2 (Set Primary), fully acknowledged: its cwnd slow
-  // starts 4380 -> 5856 (fully utilized 4380-byte flight over 4 fragments).
+  // starts 4380 -> 5852 (fully utilized 4380-byte flight over 4 fragments).
   client.set_primary(b2)
   client.send(b3_payload_4380(), @association.SendOptions::reliable(0U), t)
   let out1 = client.poll_outbound_routed()
@@ -918,9 +918,9 @@ test "chaos 21: T3 on path 2 collapses only path 2; path 1 congestion state unto
   }
   let _ = client.handle_packet_from(b3_sack(103U)[:], t, b2)
   let _ = client.poll_outbound_routed()
-  assert_eq(mh_path(client, 1).cwnd, 5856)
+  assert_eq(mh_path(client, 1).cwnd, 5852)
   assert_eq(mh_path(client, 0).cwnd, 4380)
-  // Message 2 on path 1, fully acknowledged: its cwnd grows 4380 -> 5856.
+  // Message 2 on path 1, fully acknowledged: its cwnd grows 4380 -> 5852.
   client.set_primary(b1)
   client.send(b3_payload_4380(), @association.SendOptions::reliable(0U), t)
   let out2 = client.poll_outbound_routed()
@@ -930,7 +930,7 @@ test "chaos 21: T3 on path 2 collapses only path 2; path 1 congestion state unto
   }
   let _ = client.handle_packet_from(b3_sack(107U)[:], t, b1)
   let _ = client.poll_outbound_routed()
-  assert_eq(mh_path(client, 0).cwnd, 5856)
+  assert_eq(mh_path(client, 0).cwnd, 5852)
   // Message 3 on path 2, left outstanding: only path 2 will time out.
   client.set_primary(b2)
   client.send(b3_payload_4380(), @association.SendOptions::reliable(0U), t)
@@ -956,13 +956,13 @@ test "chaos 21: T3 on path 2 collapses only path 2; path 1 congestion state unto
   // §7.2.3 isolation: path 2 collapsed, path 1 untouched.
   let p1 = mh_path(client, 0)
   let p2 = mh_path(client, 1)
-  assert_eq(p1.cwnd, 5856)
+  assert_eq(p1.cwnd, 5852)
   assert_eq(p1.ssthresh, 2147483647)
   assert_eq(p1.rto_ms, 50UL)
   assert_eq(p1.error_count, 0)
   assert_eq(p1.flightsize, 4380)
-  assert_eq(p2.cwnd, 1476)
-  assert_eq(p2.ssthresh, 5904)
+  assert_eq(p2.cwnd, 1472)
+  assert_eq(p2.ssthresh, 5888)
   assert_eq(p2.rto_ms, 100UL)
   assert_eq(p2.error_count, 1)
   assert_eq(p2.flightsize, 0)
@@ -971,9 +971,9 @@ test "chaos 21: T3 on path 2 collapses only path 2; path 1 congestion state unto
   let _ = client.handle_packet_from(b3_sack(111U)[:], t + 60UL, b1)
   let _ = client.poll_outbound_routed()
   assert_eq(p1.flightsize, 0)
-  assert_eq(p1.cwnd, 5856)
+  assert_eq(p1.cwnd, 5852)
   assert_eq(p1.error_count, 0)
-  assert_eq(p2.cwnd, 1476)
+  assert_eq(p2.cwnd, 1472)
   assert_eq(p2.error_count, 1)
   assert_eq(client.state(), @association.AssocState::Established)
 }
@@ -1001,9 +1001,9 @@ test "chaos 22: PMTU downgrade/upgrade rules, AMDCS=min, queued fragments not re
   let p1 = mh_path(client, 0)
   let p2 = mh_path(client, 1)
   assert_eq(p1.pmtu, 1200)
-  assert_eq(p1.pmdcs, 1176)
+  assert_eq(p1.pmdcs, 1172)
   assert_eq(p2.pmtu, 1500)
-  assert_eq(p2.pmdcs, 1476)
+  assert_eq(p2.pmdcs, 1472)
   // Forged quote (wrong Verification Tag) with a smaller hint: silently
   // rejected — the PMTU is untouched.
   let forged = encode_raw({
@@ -1032,7 +1032,7 @@ test "chaos 22: PMTU downgrade/upgrade rules, AMDCS=min, queued fragments not re
   let evs_up = client.handle_icmp_hint(out[0].raw[:], false, Some(1400), t)
   assert_eq(evs_up.length(), 0)
   assert_eq(p1.pmtu, 1200)
-  assert_eq(p1.pmdcs, 1176)
+  assert_eq(p1.pmdcs, 1172)
   // Queued unacknowledged fragments larger than the new PMDCS are marked
   // and re-emitted UNCHANGED (1200 bytes each) — no re-fragmentation of
   // already-queued fragments; the 780-byte tail is unaffected.
@@ -1049,7 +1049,7 @@ test "chaos 22: PMTU downgrade/upgrade rules, AMDCS=min, queued fragments not re
   }
   let _ = client.handle_packet_from(b3_sack(103U)[:], t + 2UL, b1)
   let _ = client.poll_outbound_routed()
-  // Subsequent messages fragment at AMDCS = min(PMDCS) = 1176 (the degraded
+  // Subsequent messages fragment at AMDCS = min(PMDCS) = 1172 (the degraded
   // primary), every fragment compliant.
   client.set_primary(b2)
   client.send(
@@ -1065,7 +1065,7 @@ test "chaos 22: PMTU downgrade/upgrade rules, AMDCS=min, queued fragments not re
     let pkt = @packet.decode_packet(out2[k].raw[:])
     match pkt.chunks[0] {
       @packet.Chunk::Data(dc) => {
-        assert_true(dc.payload.length() <= 1176)
+        assert_true(dc.payload.length() <= 1172)
         if dc.payload.length() > am_dcs_seen {
           am_dcs_seen = dc.payload.length()
         }
@@ -1073,15 +1073,15 @@ test "chaos 22: PMTU downgrade/upgrade rules, AMDCS=min, queued fragments not re
       _ => abort("expected a DATA chunk")
     }
   }
-  assert_eq(am_dcs_seen, 1176)
+  assert_eq(am_dcs_seen, 1172)
   // Packet Too Big (1000) quoting out2[0] (TSN 104 -> owning path b2): the
   // OTHER path downgrades independently.
   let evs2 = client.handle_icmp_hint(out2[0].raw[:], false, Some(1000), t + 4UL)
   assert_eq(evs2.length(), 0)
   assert_eq(p1.pmtu, 1200)
   assert_eq(p2.pmtu, 1000)
-  assert_eq(p2.pmdcs, 976)
-  // The queued 1176-byte fragments of message 2 re-emit unchanged; nothing
+  assert_eq(p2.pmdcs, 972)
+  // The queued 1172-byte fragments of message 2 re-emit unchanged; nothing
   // is re-fragmented to the new PMDCS.
   let _ = client.tick(t + 5UL)
   let rtx2 = client.poll_outbound_routed()
@@ -1090,13 +1090,13 @@ test "chaos 22: PMTU downgrade/upgrade rules, AMDCS=min, queued fragments not re
     assert_eq(rtx2[k].to, b2)
     let pkt = @packet.decode_packet(rtx2[k].raw[:])
     match pkt.chunks[0] {
-      @packet.Chunk::Data(dc) => assert_eq(dc.payload.length(), 1176)
+      @packet.Chunk::Data(dc) => assert_eq(dc.payload.length(), 1172)
       _ => abort("expected a DATA chunk")
     }
   }
   let _ = client.handle_packet_from(b3_sack(107U)[:], t + 6UL, b2)
   let _ = client.poll_outbound_routed()
-  // AMDCS is now min(1176, 976) = 976: the next message fragments at 976.
+  // AMDCS is now min(1172, 972) = 972: the next message fragments at 972.
   client.send(
     Bytes::make(2000, b'\x45'),
     @association.SendOptions::reliable(0U),
@@ -1107,15 +1107,15 @@ test "chaos 22: PMTU downgrade/upgrade rules, AMDCS=min, queued fragments not re
   for k = 0; k < out3.length(); k = k + 1 {
     let pkt = @packet.decode_packet(out3[k].raw[:])
     match pkt.chunks[0] {
-      @packet.Chunk::Data(dc) => assert_true(dc.payload.length() <= 976)
+      @packet.Chunk::Data(dc) => assert_true(dc.payload.length() <= 972)
       _ => abort("expected a DATA chunk")
     }
   }
-  // §7.3 floor: hints below MIN_PMTU clamp at 512 (PMDCS 488).
+  // §7.3 floor: hints below MIN_PMTU clamp at 512 (PMDCS 484).
   let evs3 = client.handle_icmp_hint(out3[0].raw[:], false, Some(100), t + 8UL)
   assert_eq(evs3.length(), 0)
   assert_eq(p2.pmtu, 512)
-  assert_eq(p2.pmdcs, 488)
+  assert_eq(p2.pmdcs, 484)
   assert_eq(p1.pmtu, 1200)
   assert_eq(client.state(), @association.AssocState::Established)
 }

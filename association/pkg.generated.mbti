@@ -6,7 +6,7 @@ import {
 }
 
 // Values
-pub const DEFAULT_AM_DCS : Int32 = 1476
+pub const DEFAULT_AM_DCS : Int32 = 1472
 
 pub const DEFAULT_ASSOC_MAX_RETRANSMITS : Int32 = 10
 

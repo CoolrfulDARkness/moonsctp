@@ -6,14 +6,14 @@
 /// migration.
 
 ///|
-test "path initial values: §7.2.1 cwnd formula, PMTU 1500 / PMDCS 1476, C1 RTO" {
+test "path initial values: §7.2.1 cwnd formula, PMTU 1500 / PMDCS 1472, C1 RTO" {
   let p = @association.path_new(b"p1", 100UL)
   assert_eq(p.token, b"p1")
   assert_eq(p.state, @association.PathStateKind::Unconfirmed)
   assert_eq(p.cwnd, 4380)
   assert_eq(p.ssthresh, 2147483647)
   assert_eq(p.pmtu, 1500)
-  assert_eq(p.pmdcs, 1476)
+  assert_eq(p.pmdcs, 1472)
   assert_eq(p.rto_ms, 1000UL)
   assert_eq(p.rto_min_ms, 1000UL)
   assert_eq(p.rto_max_ms, 60000UL)
@@ -27,14 +27,14 @@ test "path initial values: §7.2.1 cwnd formula, PMTU 1500 / PMDCS 1476, C1 RTO"
   assert_eq(p.t3_deadline_ms, None)
   assert_eq(p.hb_deadline_ms, None)
   assert_eq(p.last_sent_ms, None)
-  // PMTU 600: cwnd = min(2400, max(1200, 4380)) = 2400, pmdcs = 600 - 24.
+  // PMTU 600: cwnd = min(2400, max(1200, 4380)) = 2400, pmdcs = 600 - 28.
   let p600 = @association.path_new(b"p2", 0UL, pmtu=600)
   assert_eq(p600.cwnd, 2400)
-  assert_eq(p600.pmdcs, 576)
+  assert_eq(p600.pmdcs, 572)
   // PMTU 9000: cwnd = min(36000, max(18000, 4380)) = 18000.
   let p9000 = @association.path_new(b"p3", 0UL, pmtu=9000)
   assert_eq(p9000.cwnd, 18000)
-  assert_eq(p9000.pmdcs, 8976)
+  assert_eq(p9000.pmdcs, 8972)
 }
 
 ///|
@@ -120,13 +120,13 @@ test "path T3-rtx: R1 arm, E1 cwnd collapse, E2 backoff, E4 rearm" {
   // Refill a full window; the fully-utilized ack grows cwnd by PMDCS.
   p.on_packet_sent(4380, 200UL)
   assert_eq(p.t3_deadline_ms, Some(1200UL))
-  p.on_cwnd_update(1476, 0)
-  assert_eq(p.cwnd, 5856)
-  // E1/E2: ssthresh = max(cwnd/2, 4*PMDCS) = 5904; cwnd = PMDCS = 1476;
+  p.on_cwnd_update(1472, 0)
+  assert_eq(p.cwnd, 5852)
+  // E1/E2: ssthresh = max(cwnd/2, 4*PMDCS) = 5888; cwnd = PMDCS = 1472;
   // RTO doubled to 2000; error counter bumped (§8.2); T3 disarmed.
   p.on_t3_timeout(1000UL)
-  assert_eq(p.ssthresh, 5904)
-  assert_eq(p.cwnd, 1476)
+  assert_eq(p.ssthresh, 5888)
+  assert_eq(p.cwnd, 1472)
   assert_eq(p.partial_bytes_acked, 0)
   assert_eq(p.rto_ms, 2000UL)
   assert_eq(p.error_count, 1)
@@ -179,20 +179,20 @@ test "path §8.2: error counter exceeding Path.Max.Retrans marks INACTIVE, HB ac
 test "path cwnd: §7.2.1 slow start with utilization gate" {
   let p = @association.path_new(b"ss", 0UL)
   // Send one full initial window; the SACK acknowledging all of it grows
-  // cwnd by min(acked, PMDCS) = 1476.
+  // cwnd by min(acked, PMDCS) = 1472.
   p.on_packet_sent(4380, 0UL)
-  p.on_cwnd_update(1476, 0)
-  assert_eq(p.cwnd, 5856)
-  assert_eq(p.flightsize, 2904)
+  p.on_cwnd_update(1472, 0)
+  assert_eq(p.cwnd, 5852)
+  assert_eq(p.flightsize, 2908)
   // Under-utilized window (app-limited): no slow-start growth.
-  p.on_cwnd_update(1476, 0)
-  assert_eq(p.cwnd, 5856)
-  assert_eq(p.flightsize, 1428)
+  p.on_cwnd_update(1472, 0)
+  assert_eq(p.cwnd, 5852)
+  assert_eq(p.flightsize, 1436)
   // Batched re-fill through the `bytes_sent` parameter puts the window
   // back above cwnd; the fully-utilized ack grows cwnd again.
-  p.on_cwnd_update(1476, 5000)
-  assert_eq(p.cwnd, 7332)
-  assert_eq(p.flightsize, 4952)
+  p.on_cwnd_update(1472, 5000)
+  assert_eq(p.cwnd, 7324)
+  assert_eq(p.flightsize, 4964)
 }
 
 ///|
@@ -209,15 +209,15 @@ test "path cwnd: §7.2.2 partial_bytes_acked congestion avoidance both clauses" 
   // stays in partial_bytes_acked.
   p.on_cwnd_update(3000, 0)
   assert_eq(p.partial_bytes_acked, 620)
-  assert_eq(p.cwnd, 5856)
+  assert_eq(p.cwnd, 5852)
   // Under-utilized overflow (pre-SACK flightsize < cwnd): accumulator is
   // clamped to cwnd and cwnd must NOT grow. The path is not fully drained
   // (50 bytes stay outstanding), so no R2 reset interferes.
   p.flightsize = 100
   p.partial_bytes_acked = 6000
   p.on_cwnd_update(50, 0)
-  assert_eq(p.partial_bytes_acked, 5856)
-  assert_eq(p.cwnd, 5856)
+  assert_eq(p.partial_bytes_acked, 5852)
+  assert_eq(p.cwnd, 5852)
   assert_eq(p.flightsize, 50)
   // Draining everything: partial_bytes_acked re-initialized, T3 off (R2).
   p.on_cwnd_update(50, 0)

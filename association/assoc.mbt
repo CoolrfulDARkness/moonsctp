@@ -643,6 +643,21 @@ priv enum TagCompare {
 ///   COOKIE ACK; enter ESTABLISHED if still COOKIE-ECHOED; otherwise the
 ///   TCB (state, TSNs, queues, congestion state) is left untouched.
 /// - Any combination not listed in Table 12: silently discarded.
+///
+/// Returns `true` iff the COOKIE ECHO succeeded into an active association
+/// whose `local_vtag` equals `pkt_vtag` (allowing trailing bundled chunks to
+/// be processed). Any rejection, silent discard, stale-cookie error, Action C,
+/// or SHUTDOWN-ACK-SENT refusal returns `false` so the caller halts immediately.
+fn no_user_data_cause_info(tsn : UInt32) -> Bytes {
+  Bytes::from_array([
+    ((tsn >> 24) & 0xFFU).to_byte(),
+    ((tsn >> 16) & 0xFFU).to_byte(),
+    ((tsn >> 8) & 0xFFU).to_byte(),
+    (tsn & 0xFFU).to_byte(),
+  ])
+}
+
+///|
 fn Association::handle_cookie_echo_tcb(
   self : Association,
   pkt_vtag : UInt32,
@@ -650,7 +665,7 @@ fn Association::handle_cookie_echo_tcb(
   now_ms : UInt64,
   from : Bytes,
   events : Array[Event],
-) -> Unit raise AssocError {
+) -> Bool raise AssocError {
   // Steps 1-2 (§5.1.5): constant-time MAC + format authentication.
   let opened : @cookie.CookiePayload = @cookie.open_cookie(
     self.cookie_key(),
@@ -686,7 +701,7 @@ fn Association::handle_cookie_echo_tcb(
         self.encode_and_queue_infallible_to(from, reply_vtag, [
           @packet.Chunk::Error([{ code: 3U, info: stale_cookie_cause_info(), }]),
         ])
-        return
+        return false
       }
     }
     err => raise SecurityViolation(cookie_error_message(err))
@@ -698,8 +713,8 @@ fn Association::handle_cookie_echo_tcb(
   }
   // §5.1.5 step 3: the packet Verification Tag must equal the cookie's local
   // tag (the COOKIE ECHO sender addresses us with our own tag).
-  if pkt_vtag != opened.local_vtag {
-    return
+  if pkt_vtag == 0U || pkt_vtag != opened.local_vtag {
+    return false
   }
 
   let m_local = opened.local_vtag == self.local_vtag
@@ -730,13 +745,14 @@ fn Association::handle_cookie_echo_tcb(
         self.encode_and_queue_to(from, self.peer_vtag, [
           @packet.Chunk::CookieAck,
         ])
+        return true
       } else if ties_absent {
         // Table 12 row 4 (`X/M/0/0`) — Action C: the local endpoint's own
         // cookie arrived late. Discard silently; keep state and timers.
-        return
+        return false
       } else {
         // `X/M` with Tie-Tags present is not listed in Table 12 → discard.
-        return
+        return false
       }
     TagMismatch | TagUnknown =>
       if m_local {
@@ -796,6 +812,7 @@ fn Association::handle_cookie_echo_tcb(
           }
           _ => ()
         }
+        return true
       } else if tie_local_ok && tie_peer_ok {
         // Action A (`X/X` + matching Tie-Tags): the peer restarted.
         if self.assoc_state == ShutdownAckSent {
@@ -806,7 +823,7 @@ fn Association::handle_cookie_echo_tcb(
           self.encode_and_queue(self.peer_vtag, [
             @packet.Chunk::Error([{ code: 10U, info: b"", }]),
           ])
-          return
+          return false
         }
         // Treat the existing session as if it received an ABORT followed by
         // a new COOKIE ECHO: rebuild the TCB from the cookie parameters with
@@ -858,9 +875,10 @@ fn Association::handle_cookie_echo_tcb(
         self.encode_and_queue_to(from, self.peer_vtag, [
           @packet.Chunk::CookieAck,
         ])
+        return true
       } else {
         // Combination not listed in Table 12 → silently discarded.
-        return
+        return false
       }
   }
 }
@@ -1124,12 +1142,23 @@ fn Association::handle_packet_ex(
       let valid_vtag = if t_bit {
         self.peer_vtag != 0U && pkt.verification_tag == self.peer_vtag
       } else {
-        pkt.verification_tag == self.local_vtag
+        pkt.verification_tag != 0U && pkt.verification_tag == self.local_vtag
       }
       if !valid_vtag {
         // RFC 9260 §8.5.1(C): silently discard.
         return events
       }
+      // RFC 9260 §8.5.1(C) / §9.2: handle SHUTDOWN COMPLETE directly and stop
+      // processing the packet so a T=1 peer_vtag match can never authorize
+      // arbitrary bundled trailing chunks.
+      if self.assoc_state == ShutdownAckSent {
+        self.assoc_state = Closed
+        self.t1_deadline_ms = None
+        self.t2_deadline_ms = None
+        self.t5_deadline_ms = None
+        events.push(Event::Closed)
+      }
+      return events
     }
     @packet.Chunk::ShutdownAck =>
       // RFC 9260 §8.5.1(E): a SHUTDOWN ACK received in COOKIE-WAIT or
@@ -1156,9 +1185,11 @@ fn Association::handle_packet_ex(
 
   // RFC 9260 §5.4/§6.4: packets arriving from a peer transport address that
   // is not yet a tracked destination add an UNCONFIRMED path (verified by a
-  // HEARTBEAT exchange before any user data may target it). The source
-  // dimension is inert in single-path mode.
-  if self.multihomed() {
+  // HEARTBEAT exchange before any user data may target it). Defer path
+  // learning for COOKIE ECHO packets until the cookie & Verification Tag are
+  // authenticated so unauthenticated off-path COOKIE ECHO packets cannot
+  // pollute the path table.
+  if self.multihomed() && !(first is @packet.Chunk::CookieEcho(_)) {
     match self.assoc_state {
       Established
       | ShutdownPending
@@ -1244,19 +1275,33 @@ fn Association::handle_packet_ex(
           self.ctrl_rto_ms = self.cfg.rto_initial_ms
           self.t1_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
         }
-      @packet.Chunk::CookieEcho(cookie_bytes) =>
+      @packet.Chunk::CookieEcho(cookie_bytes) => {
+        // RFC 9260 §5.1.5 / §8.5.1(D): COOKIE ECHO MUST be the first chunk.
+        if i != 0 {
+          return events
+        }
         if self.assoc_state != Closed {
           // RFC 9260 §5.2.4 "Handle a COOKIE ECHO Chunk When a TCB Exists":
           // authenticate (§5.1.5 steps 1-2), apply the lifespan rule
           // (step 3), then dispatch on Table 12 (Actions A-D; unlisted
-          // combinations are silently discarded).
-          self.handle_cookie_echo_tcb(
+          // combinations are silently discarded). Only continue processing
+          // trailing bundled chunks if COOKIE ECHO succeeded AND the packet's
+          // Verification Tag matches our active `local_vtag`.
+          let accepted = self.handle_cookie_echo_tcb(
             pkt.verification_tag,
             cookie_bytes,
             now_ms,
             from,
             events,
           )
+          if !accepted ||
+            pkt.verification_tag == 0U ||
+            pkt.verification_tag != self.local_vtag {
+            return events
+          }
+          if self.multihomed() {
+            self.learn_path(from, now_ms)
+          }
         } else {
           let payload = @cookie.open_cookie(
             self.cookie_key(),
@@ -1268,6 +1313,13 @@ fn Association::handle_packet_ex(
           }
           if payload.local_vtag != self.cfg.local_vtag {
             raise SecurityViolation("cookie local_vtag mismatch")
+          }
+          // RFC 9260 §5.1.5 step 3: the packet Verification Tag MUST equal the
+          // local Verification Tag carried in the State Cookie (reject vtag=0
+          // or mismatched VTag before consuming the cookie or creating a TCB).
+          if pkt.verification_tag == 0U ||
+            pkt.verification_tag != payload.local_vtag {
+            return events
           }
           if payload.peer_vtag == 0U ||
             payload.out_streams == 0U ||
@@ -1326,6 +1378,7 @@ fn Association::handle_packet_ex(
           self.assoc_state = Established
           events.push(Event::Connected)
         }
+      }
       @packet.Chunk::CookieAck => {
         // RFC 9260 Section 5.2.5: a COOKIE ACK received after the
         // COOKIE-ECHOED stage is silently discarded. This is reachable now
@@ -1360,6 +1413,27 @@ fn Association::handle_packet_ex(
         }
         if !can_recv_data {
           raise SecurityViolation("DATA chunk rejected before Established")
+        }
+        // RFC 9260 §3.3.1 / §3.3.10.9: a DATA chunk with 0 bytes of user data
+        // is a fatal protocol error — send ABORT with Cause 9 ("No User Data",
+        // carrying the 4-byte TSN) and tear down the association.
+        if dc.payload.length() == 0 {
+          if self.peer_vtag != 0U {
+            self.encode_and_queue_infallible_to(from, self.peer_vtag, [
+              @packet.Chunk::Abort(false, [
+                { code: 9U, info: no_user_data_cause_info(dc.tsn), },
+              ]),
+            ])
+          }
+          self.assoc_state = Closed
+          self.t1_deadline_ms = None
+          self.t2_deadline_ms = None
+          self.t5_deadline_ms = None
+          self.send_q = None
+          self.recv_t = None
+          self.hb_outstanding = []
+          events.push(Event::Aborted("no user data in DATA chunk"))
+          return events
         }
         // RFC 9260 §6.4: remember the DATA source; SACK replies follow it.
         self.last_data_src = from
@@ -1545,7 +1619,15 @@ fn Association::handle_packet_ex(
           self.t5_deadline_ms = None
           events.push(Event::Closed)
         }
-      @packet.Chunk::Abort(_, causes) => {
+      @packet.Chunk::Abort(t_bit, causes) => {
+        let valid_vtag = if t_bit {
+          self.peer_vtag != 0U && pkt.verification_tag == self.peer_vtag
+        } else {
+          pkt.verification_tag != 0U && pkt.verification_tag == self.local_vtag
+        }
+        if !valid_vtag {
+          return events
+        }
         let reason = if causes.length() > 0 && causes[0].info.length() > 0 {
           bytes_to_ascii_lossy(causes[0].info)
         } else {

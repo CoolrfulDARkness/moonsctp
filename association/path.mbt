@@ -56,9 +56,9 @@ pub(all) struct PathState {
   /// C1 gate: has an RTT measurement ever been applied to this path?
   mut has_rtt : Bool
   /// Current Sans-I/O SCTP-layer path MTU in bytes (IP header overhead is
-  /// accounted for by the host; default 1500 gives PMDCS = 1476).
+  /// accounted for by the host; default 1500 gives PMDCS = 1472).
   mut pmtu : Int32
-  /// PMDCS = PMTU - 12 (SCTP common header) - 12 (DATA chunk header).
+  /// PMDCS = PMTU - 12 (SCTP common header) - 16 (DATA chunk header, RFC 9260 §3.3.1).
   mut pmdcs : Int32
   /// T3-rtx deadline (rule R1) or `None` when disarmed (R2, post-E3).
   mut t3_deadline_ms : UInt64?
@@ -85,8 +85,8 @@ pub(all) struct PathState {
 ///|
 /// Creates a fresh path in the UNCONFIRMED state with the §7.2.1 initial
 /// congestion window `min(4 * MTU, max(2 * MTU, 4380))` (MTU = PMTU,
-/// default 1500 -> cwnd = ssthresh = 4380), `pmdcs = pmtu - 12 - 12` (SCTP
-/// common header + DATA chunk header), `ssthresh` arbitrarily high
+/// default 1500 -> cwnd = ssthresh = 4380), `pmdcs = pmtu - 12 - 16` (SCTP
+/// common header + 16B DATA chunk header per RFC 9260 §3.3.1), `ssthresh` arbitrarily high
 /// (§7.2.1: "e.g. the size of the largest-possible advertised window") and
 /// RTO = RTO.Initial per rule C1. All RFC 9260 §16 defaults can be
 /// overridden through the optional parameters.
@@ -115,7 +115,7 @@ pub fn path_new(
     rto_ms: rto_initial_ms,
     has_rtt: false,
     pmtu,
-    pmdcs: max_int(pmtu - 24, 4),
+    pmdcs: max_int(pmtu - 28, 4),
     t3_deadline_ms: None,
     hb_deadline_ms: None,
     hb_backoff: 0,

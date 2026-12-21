@@ -186,8 +186,8 @@ test "b3-r3: T3 timeout retransmits on the alternate path; per-destination conge
   // collapsed, the alternate is untouched.
   let p1 = mh_path(client, 0)
   let p2 = mh_path(client, 1)
-  assert_eq(p1.cwnd, 1476)
-  assert_eq(p1.ssthresh, 5904)
+  assert_eq(p1.cwnd, 1472)
+  assert_eq(p1.ssthresh, 5888)
   assert_eq(p1.rto_ms, 100UL)
   assert_eq(p1.error_count, 1)
   assert_eq(p2.cwnd, 4380)
@@ -218,7 +218,7 @@ test "b3-r4: SACK updates cwnd per owning path, independently" {
   let _ = client.handle_packet_from(b3_sack(103U)[:], t, b1)
   assert_eq(client.poll_outbound_routed().length(), 0)
   // Slow start grew ONLY the primary path (fully utilized: 4380 >= 4380).
-  assert_eq(mh_path(client, 0).cwnd, 5856)
+  assert_eq(mh_path(client, 0).cwnd, 5852)
   assert_eq(mh_path(client, 1).cwnd, 4380)
   // Message 2 with the secondary as primary (§11.1.6 Set Primary).
   client.set_primary(b2)
@@ -233,8 +233,8 @@ test "b3-r4: SACK updates cwnd per owning path, independently" {
   // SACK for TSNs 104-107 arrives on the secondary path.
   let _ = client.handle_packet_from(b3_sack(107U)[:], t, b2)
   // The secondary grew; the primary was untouched by the secondary's SACK.
-  assert_eq(mh_path(client, 1).cwnd, 5856)
-  assert_eq(mh_path(client, 0).cwnd, 5856)
+  assert_eq(mh_path(client, 1).cwnd, 5852)
+  assert_eq(mh_path(client, 0).cwnd, 5852)
 }
 
 ///|
@@ -291,9 +291,9 @@ test "b3-r6: PMTU downgrade via ICMP Packet Too Big; AMDCS = min(PMDCS); unreach
   let p1 = mh_path(client, 0)
   let p2 = mh_path(client, 1)
   assert_eq(p1.pmtu, 1200)
-  assert_eq(p1.pmdcs, 1176)
+  assert_eq(p1.pmdcs, 1172)
   assert_eq(p2.pmtu, 1500)
-  assert_eq(p2.pmdcs, 1476)
+  assert_eq(p2.pmdcs, 1472)
   // The three 1200-byte fragments are larger than the new PMDCS and were
   // unacknowledged: the next flush retransmits them (the 780-byte tail
   // fragment is unaffected).
@@ -309,7 +309,7 @@ test "b3-r6: PMTU downgrade via ICMP Packet Too Big; AMDCS = min(PMDCS); unreach
     }
   }
   // Acknowledge everything; the next message fragments at AMDCS = min over
-  // the paths = 1176 (the degraded primary), never exceeding it.
+  // the paths = 1172 (the degraded primary), never exceeding it.
   let _ = client.handle_packet_from(
     b3_sack(103U)[:],
     t + 2UL,
@@ -326,13 +326,13 @@ test "b3-r6: PMTU downgrade via ICMP Packet Too Big; AMDCS = min(PMDCS); unreach
   for k = 0; k < out2.length(); k = k + 1 {
     let pkt = @packet.decode_packet(out2[k].raw[:])
     match pkt.chunks[0] {
-      @packet.Chunk::Data(dc) => assert_true(dc.payload.length() <= 1176)
+      @packet.Chunk::Data(dc) => assert_true(dc.payload.length() <= 1172)
       _ => abort("expected a DATA chunk")
     }
   }
   let pkt_first = @packet.decode_packet(out2[0].raw[:])
   match pkt_first.chunks[0] {
-    @packet.Chunk::Data(dc) => assert_eq(dc.payload.length(), 1176)
+    @packet.Chunk::Data(dc) => assert_eq(dc.payload.length(), 1172)
     _ => abort("expected a DATA chunk")
   }
   // ICMP unreachable for the association: T=1-ABORT semantics - the TCB is
@@ -479,12 +479,12 @@ test "b3-icmp: embedded packet validation matrix (legit vs forged)" {
   let evs4 = client.handle_icmp_hint(out[0].raw[:8], false, Some(1300), t)
   assert_eq(evs4.length(), 0)
   assert_eq(mh_path(client, 0).pmtu, 1300)
-  assert_eq(mh_path(client, 0).pmdcs, 1276)
+  assert_eq(mh_path(client, 0).pmdcs, 1272)
   // (5) The §7.3 minimum-PMTU clamp: hints below 512 bytes floor at 512.
   let evs5 = client.handle_icmp_hint(out[0].raw[:], false, Some(100), t)
   assert_eq(evs5.length(), 0)
   assert_eq(mh_path(client, 0).pmtu, 512)
-  assert_eq(mh_path(client, 0).pmdcs, 488)
+  assert_eq(mh_path(client, 0).pmdcs, 484)
   // (6) A hint without a size is a no-op.
   let evs6 = client.handle_icmp_hint(out[0].raw[:], false, None, t)
   assert_eq(evs6.length(), 0)

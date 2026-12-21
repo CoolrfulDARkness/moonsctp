@@ -106,13 +106,41 @@ fn DataChannelManager::is_stream_active(
 }
 
 ///|
+fn DataChannelManager::role_start_stream(self : DataChannelManager) -> UInt32 {
+  match self.role {
+    Client => 0U
+    Server => 1U
+  }
+}
+
+///|
+/// Finds the next available local-parity stream ID (wrapping around to reuse
+/// `Closed` slots) without mutating `next_local_stream` until `send_via_assoc`
+/// succeeds.
 fn DataChannelManager::allocate_stream(
   self : DataChannelManager,
 ) -> UInt32 raise DcepError {
-  let mut candidate = self.next_local_stream
+  let start = self.role_start_stream()
+  let mut candidate = if self.next_local_stream < self.max_streams {
+    self.next_local_stream
+  } else {
+    start
+  }
   while candidate < self.max_streams {
     if !self.is_stream_active(candidate) {
-      self.next_local_stream = candidate + 2U
+      return candidate
+    }
+    candidate = candidate + 2U
+  }
+  // Wrap around from the role's starting parity to reuse Closed streams.
+  let wrap_end = if self.next_local_stream < self.max_streams {
+    self.next_local_stream
+  } else {
+    start
+  }
+  candidate = start
+  while candidate < wrap_end {
+    if !self.is_stream_active(candidate) {
       return candidate
     }
     candidate = candidate + 2U
@@ -164,6 +192,12 @@ pub fn DataChannelManager::open_channel(
     @assoc.SendOptions::reliable(stream_id, ppid=PPID_DCEP),
     now_ms,
   )
+  let next = stream_id + 2U
+  self.next_local_stream = if next < self.max_streams {
+    next
+  } else {
+    self.role_start_stream()
+  }
   match self.find_idx(stream_id) {
     Some(i) => self.channels[i] = { stream_id, spec, state: Connecting, }
     None => self.channels.push({ stream_id, spec, state: Connecting, })
@@ -189,9 +223,24 @@ pub fn DataChannelManager::handle_message(
 ) -> Array[DataChannelEvent] raise DcepError {
   let sid = msg.stream_id
   if msg.ppid == PPID_DCEP {
+    // RFC 8832 §6: DCEP control messages MUST be sent ordered and reliable (U=0).
+    if msg.unordered {
+      raise InvalidField("DCEP control message must be sent ordered (U=0)")
+    }
     let decoded = decode_dcep(msg.payload[:])
     match decoded {
       Open(spec) => {
+        // RFC 8832 §6: peer-initiated DATA_CHANNEL_OPEN must carry the peer's
+        // DTLS-role stream parity (Client receives odd, Server receives even).
+        let expected_peer_parity = match self.role {
+          Client => 1U
+          Server => 0U
+        }
+        if sid % 2U != expected_peer_parity {
+          raise InvalidField(
+            "incoming DATA_CHANNEL_OPEN violates RFC 8832 §6 DTLS stream parity",
+          )
+        }
         if self.is_stream_active(sid) {
           raise StreamCollision(sid)
         }
@@ -223,27 +272,55 @@ pub fn DataChannelManager::handle_message(
         }
     }
   }
-  match self.find_idx(sid) {
+  let ch_idx = match self.find_idx(sid) {
     None => raise UnknownChannel(sid)
-    Some(i) =>
+    Some(i) => {
       if self.channels[i].state == Closed {
         raise InvalidChannelState(sid, "message received on Closed channel")
       }
+      i
+    }
   }
-  if msg.ppid == PPID_STRING {
+  let event = if msg.ppid == PPID_STRING {
+    if msg.payload.length() == 0 {
+      raise InvalidField(
+        "PPID_STRING payload must be non-empty (RFC 8831 §6.6 requires PPID_EMPTY_STRING)",
+      )
+    }
     if !is_valid_utf8(msg.payload) {
       raise InvalidUtf8("incoming WebRTC string payload is not valid UTF-8")
     }
-    [TextMessage(sid, msg.payload)]
+    TextMessage(sid, msg.payload)
   } else if msg.ppid == PPID_EMPTY_STRING {
-    [TextMessage(sid, b"")]
+    if msg.payload.length() != 1 || msg.payload[0] != b'\x00' {
+      raise InvalidField(
+        "PPID_EMPTY_STRING payload must be a single 0x00 byte per RFC 8831 §6.6",
+      )
+    }
+    TextMessage(sid, b"")
   } else if msg.ppid == PPID_BINARY {
-    [BinaryMessage(sid, msg.payload)]
+    if msg.payload.length() == 0 {
+      raise InvalidField(
+        "PPID_BINARY payload must be non-empty (RFC 8831 §6.6 requires PPID_EMPTY_BINARY)",
+      )
+    }
+    BinaryMessage(sid, msg.payload)
   } else if msg.ppid == PPID_EMPTY_BINARY {
-    [BinaryMessage(sid, b"")]
+    if msg.payload.length() != 1 || msg.payload[0] != b'\x00' {
+      raise InvalidField(
+        "PPID_EMPTY_BINARY payload must be a single 0x00 byte per RFC 8831 §6.6",
+      )
+    }
+    BinaryMessage(sid, b"")
   } else {
     raise UnexpectedPpid(msg.ppid)
   }
+  // RFC 8832 §6: receiving any valid peer user message on a Connecting channel
+  // implicitly completes channel opening (`Connecting -> Open`).
+  if self.channels[ch_idx].state == Connecting {
+    self.channels[ch_idx].state = Open
+  }
+  [event]
 }
 
 ///|
@@ -267,13 +344,22 @@ pub fn DataChannelManager::send_string(
   if !is_valid_utf8(utf8_data) {
     raise InvalidUtf8("outgoing WebRTC string payload is not valid UTF-8")
   }
-  if utf8_data.length() == 0 {
-    let opts = to_send_options(stream_id, PPID_EMPTY_STRING, ch.spec)
-    send_via_assoc(assoc, b"\x00", opts, now_ms)
+  // RFC 8832 §6: while a channel is Connecting (before DATA_CHANNEL_ACK or any
+  // peer user message), outgoing user messages MUST be sent ordered (U=0) so
+  // they cannot overtake DATA_CHANNEL_OPEN on the wire.
+  let ppid = if utf8_data.length() == 0 {
+    PPID_EMPTY_STRING
   } else {
-    let opts = to_send_options(stream_id, PPID_STRING, ch.spec)
-    send_via_assoc(assoc, utf8_data, opts, now_ms)
+    PPID_STRING
   }
+  let raw_opts = to_send_options(stream_id, ppid, ch.spec)
+  let opts = if ch.state == Connecting {
+    { ..raw_opts, unordered: false, }
+  } else {
+    raw_opts
+  }
+  let wire_payload = if utf8_data.length() == 0 { b"\x00" } else { utf8_data }
+  send_via_assoc(assoc, wire_payload, opts, now_ms)
 }
 
 ///|
@@ -294,13 +380,16 @@ pub fn DataChannelManager::send_binary(
   if ch.state == Closed {
     raise InvalidChannelState(stream_id, "cannot send on Closed channel")
   }
-  if data.length() == 0 {
-    let opts = to_send_options(stream_id, PPID_EMPTY_BINARY, ch.spec)
-    send_via_assoc(assoc, b"\x00", opts, now_ms)
+  // RFC 8832 §6: while Connecting, force ordered delivery (U=0).
+  let ppid = if data.length() == 0 { PPID_EMPTY_BINARY } else { PPID_BINARY }
+  let raw_opts = to_send_options(stream_id, ppid, ch.spec)
+  let opts = if ch.state == Connecting {
+    { ..raw_opts, unordered: false, }
   } else {
-    let opts = to_send_options(stream_id, PPID_BINARY, ch.spec)
-    send_via_assoc(assoc, data, opts, now_ms)
+    raw_opts
   }
+  let wire_payload = if data.length() == 0 { b"\x00" } else { data }
+  send_via_assoc(assoc, wire_payload, opts, now_ms)
 }
 
 ///|

@@ -1,6 +1,6 @@
 # MoonSCTP 安全对抗审计实录（Security Audit Log）
 
-本文档记录对 `CoolrfulDARkness/moonsctp`（RFC 9260 SCTP + RFC 3758 PR-SCTP）执行的红队对抗审计基线（早期单路径加固提交 `c492275`）以及 **`v0.4.0`（RFC 9260 阶段 A 符合性）与 `v0.5.0` / `v0.5.1`（RFC 9260 多宿主阶段 B 与验收加固）** 的演进控制面与全量回归结果。
+本文档记录对 `CoolrfulDARkness/moonsctp`（RFC 9260 SCTP + RFC 3758 PR-SCTP + RFC 8831/8832 WebRTC DCEP）执行的红队对抗审计基线（早期单路径加固提交 `c492275`）以及 **`v0.4.0`（RFC 9260 阶段 A 符合性）、`v0.5.0`/`v0.5.1`（多宿主阶段 B 与验收加固）与 `v0.6.0`/`v0.6.1`（WebRTC DCEP 与红队深度对抗加固）** 的演进控制面与全量回归结果。
 
 ---
 
@@ -24,7 +24,7 @@
 | **P1-1** | **P1** | 过时/倒退 `FORWARD_TSN` 的 `ft.streams` 更新位于 `tsn_gt(ft.new_cum_tsn, self.cum_tsn)` 判断外部，可误推有序流 `next_ssn` | 将 `ft.streams` 循环移入 `tsn_gt(...) && tsn_diff(...) <= MAX_TSN_LOOKAHEAD` 守卫内部 | `adv 29` |
 | **P1-2** | **P1** | `a_rwnd >= 0x80000000U` 经 `reinterpret_as_int()` 溢出为负有符号整数，导致拥塞窗口锁死 | 引入 `u32_to_i32_sat` 饱和钳位，应用于 `peer_rwnd` 与 `base_arwnd` | `adv 30` |
 | **P1-3** | **P1** | `Crc32c.state` 缺少 `priv` 封装，外部可篡改校验寄存器 | 改为 `priv mut state : UInt32`，刷新 `crc32c/pkg.generated.mbti` | `.mbti` 契约 |
-| **P1-4** | **P1** | 收包热路径重复计算两次 CRC-32C，且捆绑 `ABORT` 未清空 `send_q`/`recv_t` | 移除 `assoc.mbt` 收包路径冗余校验（收包验签始终仅由 `packet::decode_packet` 单次完成）；捆绑 `ABORT` 清空发送/接收队列及 `hb_outstanding`。*注：`v0.5.0` 多宿主阶段 B 引入 `multihoming.mbt::append_address_tlvs` 拼接发包侧地址 TLV 后的单次重算校验和，因此 `association/moon.pkg` 重新以运行时依赖引入 `crc32c`，收包单次验签不变* | 全量 134 项回归 |
+| **P1-4** | **P1** | 收包热路径重复计算两次 CRC-32C，且捆绑 `ABORT` 未清空 `send_q`/`recv_t` | 移除 `assoc.mbt` 收包路径冗余校验（收包验签始终仅由 `packet::decode_packet` 单次完成）；捆绑 `ABORT` 清空发送/接收队列及 `hb_outstanding`。*注：`v0.5.0` 多宿主阶段 B 引入 `multihoming.mbt::append_address_tlvs` 拼接发包侧地址 TLV 后的单次重算校验和，因此 `association/moon.pkg` 重新以运行时依赖引入 `crc32c`，收包单次验签不变* | 全量 145 项回归 |
 
 ---
 
@@ -36,13 +36,19 @@
 - **§10 ICMP 提示抗伪造校验（`association/multihoming_send.mbt`）**：`handle_icmp_hint` 强制校验嵌入 SCTP 报文头部（至少 8 字节）的源/目的端口与对端 `peer_vtag`（非零且精确匹配），任何伪造或截断越界引用静默丢弃；Packet Too Big 仅下调归属路径 PMTU 并钳位至 `MIN_PMTU = 512`。
 - **线级 TLV 对齐加固（`v0.5.1`）**：修复 `packet/chunks.mbt` 中 `INIT_ACK` 在 `forward_tsn_supported == false` 且含 `unrecognized_params` 时对非 4 字节对齐 State Cookie 漏填 4B 填充的边界缺陷并固化单测回归。
 - **RFC 8831/8832 WebRTC DCEP 边界加固（`v0.6.0`）**：`dcep/codec.mbt` 强制精确帧长（拒绝截断与尾随垃圾字节）、未知消息/通道类型拒绝及严格 RFC 3629 UTF-8 校验（拒绝过长编码、UTF-16 代理项 `U+D800..U+DFFF` 及超范围码位）；`dcep/manager.mbt` 将 `DataChannelManager` 内部字段严格 `priv` 封装，按 RFC 8832 §6 DTLS 角色奇偶流分配并在活跃流遭遇冲突 `DATA_CHANNEL_OPEN` 时抛出 `StreamCollision`。
+- **深度红队对抗与 RFC 9260/8832 符合性全面加固（`v0.6.1`，2 P0 + 6 P1 + 3 P2 全闭环）**：
+  - **P0-1 OOTB 0-chunk 防崩溃（`association/ootb.mbt`）**：在访问 `pkt.chunks[0]` 前增加 `if pkt.chunks.length() == 0 { return None }` 守卫，彻底消除 12B 零块及仅含可跳过未知块报文引发的数组越界 panic；
+  - **P0-2 `COOKIE_ECHO` / `SHUTDOWN_COMPLETE(T=1)` VTag 捆绑与 `Closed` `vtag=0` 认证闭环（`association/assoc.mbt`）**：`handle_cookie_echo_tcb` 返回 `Bool` 仅在合法进入活跃关联且 `pkt_vtag == self.local_vtag` 时允许后续捆绑块执行（非首位、陈旧 Cookie、Action C、未列 Table 12、`vtag=0` 或不匹配均立即终止且不触发 `learn_path`）；`Closed` 态 `COOKIE_ECHO` 在消耗 Cookie 与变更状态前强制执行 RFC 9260 §5.1.5 step 3（`pkt_vtag == 0 || pkt_vtag != payload.local_vtag` 直接丢弃）；`ShutdownComplete(t_bit)` 在首块分发后立即返回，阻断 `T=1`（对端 VTag）授权尾随捆绑块；捆绑 `ABORT` 增设纵深防御 VTag 校验；
+  - **P1-1 / P1-2 / P1-3 / P2-1 WebRTC DCEP 状态与协议边界加固（`dcep/manager.mbt`）**：`Connecting` 态强制 `unordered=false`（RFC 8832 §6），收到对端有效用户消息即隐式转 `Open`；`allocate_stream` 回收已关闭流槽且仅在 `send_via_assoc` 成功后推进 `next_local_stream`（失败零泄漏）；严拒无序 `PPID_DCEP` 与违背 DTLS 角色奇偶性的 `DATA_CHANNEL_OPEN`；严格校验 `PPID_EMPTY_STRING/BINARY (56/57)` 必为单零字节哨兵 `b"\x00"` 且 `PPID_STRING/BINARY (51/53)` 载荷非空；
+  - **P1-4 / P1-5 / P1-6 发送拥塞、PMDCS 报头开销与 0-byte DATA 规范闭环（`association/send_queue.mbt`, `types.mbt`, `path.mbt`, `multihoming_send.mbt`, `assoc.mbt`）**：`SendQueue::on_sack` 对 `sent && !abandoned` 块统一回收 `flightsize` 并在 `drain_abandoned_flight` 清零时撤防 T3 计时器；将 PMDCS 报头开销按 RFC 9260 §3.3.1 修正为 `28B = 12B 公共头 + 16B DATA 块头`（`DEFAULT_AM_DCS = 1472`，`MIN_PMTU=512` 下线包长度严格 `<= 512B`）；发送侧拒绝空 `DATA` 载荷，接收侧收到 0 字节 `DATA` 块按 RFC 9260 §3.3.1 回发 `ABORT(Cause 9 "No User Data", TSN)` 并拆除关联。
+  - **固化回归**：新增 `association/redteam_regression_test.mbt`（4 项）、扩充 `dcep/dcep_test.mbt`（+1 项）及 `harness/pion_bridge/bridge_test.mbt` 全链路握手+DCEP+双向数据验证。
 
 ---
 
-## 当前验证门禁结果（`v0.6.0`）
+## 当前验证门禁结果（`v0.6.1`）
 
 - `moon fmt --check` & `moon check -d`：**0 warnings, 0 errors**（含 `moon info` 零 `.mbti` 漂移）
-- `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**140/140 PASS**（含 **43 项独立安全对抗测试** + **22 大混沌网络仿真** + **9 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试** + **5 项 RFC 8831/8832 DCEP 测试** + **16 项 Layer 1 向量/编解码单测** + **4 项跨语言/桥接向量** + **9 项根门面/Web API/基准自检**）
+- `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**145/145 PASS**（含 **47 项独立安全对抗测试** + **22 大混沌网络仿真** + **9 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试** + **6 项 RFC 8831/8832 DCEP 测试** + **16 项 Layer 1 向量/编解码单测** + **4 项跨语言/桥接向量** + **9 项根门面/Web API/基准自检**）
 - `python harness/interop_wire.py`：**10/10 PASSED**（零依赖 Python 独立 RFC 9260 解包器与无表按位 CRC-32C 双向对拍）
 - Go `github.com/pion/sctp` 实时双向线级互操作（Linux CI `pion-sctp-interop`）：**2/2 BIDIRECTIONAL SUITES PASSED**（4-Way Cookie 握手 + 多流 DATA/SACK + RFC 8832 DCEP `DATA_CHANNEL_OPEN`/`ACK`）
 - GitHub Actions CI（Linux + Windows MSVC）：**100% PASS**
