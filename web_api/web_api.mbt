@@ -934,7 +934,7 @@ fn execute_security_drill(attack_mode : String) -> String raise {
       hs_bytes,
       blocked,
       assoc_state_name(server.state()),
-      "BLOCKED: 1-bit tampered 64B State Cookie rejected by constant-time HMAC-SHA256 (" +
+      "BLOCKED: 1-bit tampered 76B format-v2 State Cookie rejected by constant-time HMAC-SHA256 (" +
       reason +
       ")",
       bytes_to_hex_preview(forged_ce, 48),

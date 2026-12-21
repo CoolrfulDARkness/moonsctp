@@ -6,14 +6,14 @@
 
 > MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（4 路切片查表）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧 + RFC 9260 多宿主多路径管理与故障切换** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
 
-> **当前发布版本：`v0.5.0`（RFC 9260 多宿主阶段 B 收官）**——新增双地址路径表、§5.4 路径验证、§6.4.1 故障切换、per-path 拥塞/PMTU 与 §10 ICMP 提示 API，全仓测试 133 项。
+> **当前发布版本：`v0.5.1`（RFC 9260 多宿主阶段 B 收官 + 验收加固）**——包含双地址路径表、§5.4 路径验证、§6.4.1 故障切换、per-path 拥塞/PMTU、§10 ICMP 提示 API（已对齐 `moon 0.1.20261207` 零警告 ABI）与 `INIT_ACK` TLV 4B 填充边界加固，全仓测试 134 项。
 
 - **在线零安装交互实验室（GitHub Pages）**：<https://coolrfuldarkness.github.io/moonsctp/>
   - 实时在浏览器本地运行编译自纯 MoonBit 的 `web_api` 状态机：调节丢包率与乱序开关对比 **4-Stream SCTP vs 单流 HOL 阻塞**、实测 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**、一键演练 **5 类红队安全攻防 + 基线对照（6 模式全量）与线级报文 Hex 检视**。
 - **安装使用（mooncakes.io）**：
   ```bash
-  moon add CoolrfulDARkness/moonsctp        # 最新版（当前 v0.5.0）
-  moon add CoolrfulDARkness/moonsctp@0.5.0  # 显式固定版本
+  moon add CoolrfulDARkness/moonsctp        # 最新版（当前 v0.5.1）
+  moon add CoolrfulDARkness/moonsctp@0.5.1  # 显式固定版本
   ```
 
 ---
@@ -62,7 +62,7 @@ moon run cmd/main
 4. **15% 丢包 + 乱序 + 重复包混沌仿真**（20/20 多分片无损收敛）与 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**；
 5. 实时安全对抗演练：单比特 CRC-32C 篡改拦截、单比特 HMAC Cookie 篡改拦截、错 VTag 伪造 `ABORT` 静默免疫。
 
-### 3. 运行全量三端测试（133 项，0 警告）
+### 3. 运行全量三端测试（134 项，0 警告）
 ```bash
 moon test --target wasm -d
 moon test --target js -d
@@ -125,7 +125,7 @@ for pkt in client.poll_outbound() {
 
 以下为本机（Windows AMD64，MoonBit `moon 0.1.20261119` / `moonc v0.10.22`，MSVC `14.44`）12 项基准实测结果（可通过 `moon bench bench` 复现）：
 
-> **工具链版本记录**：CI 执行 `moon version --all` 记录实际版本；与本文档记录的 `0.1.20261119` 不一致时输出 `::warning::`（不阻断）。原因：MoonBit 官方分发只提供 `latest` 通道，无法固定安装指定版本。 截至 2026-11-30，CI 实际安装到的是 `moon 0.1.20261126`（`moonc v1.0.0-rc1`）——比记录版本更新；在该版本下 `moon fmt --check`、`.mbti` 契约校验、`moon check -d`、三端各 55 项测试与 Python 线级对拍全部通过，说明本项目对新版工具链前向兼容。截至 2026-12-17，CI 实际安装到的是 `moon 0.1.20261207`（`moonc v1.0.0-rc2`）：`web_api/moon.pkg` 已按新版规范显式声明 `pkgtype(kind: "foreign_library")`，仓库 `NOTICE` 的 verbatim 块已同步刷新为该版本捆绑 moonbitlang/core 的 NOTICE（新增 `async/websocket/utf8_dfa.mbt` 的 UTF-8 DFA Zlib 署名），新版下 `moon fmt --check`、`moon check -d`、三端测试与 Python 线级对拍全部通过。
+> **工具链版本记录**：CI 执行 `moon version --all` 记录实际版本；与本文档记录的 `0.1.20261119` 不一致时输出 `::warning::`（不阻断）。原因：MoonBit 官方分发只提供 `latest` 通道，无法固定安装指定版本。 截至 2026-11-30（历史 `v0.3.x` 阶段），CI 实际安装到的是 `moon 0.1.20261126`（`moonc v1.0.0-rc1`），当时 `moon fmt --check`、`.mbti` 契约校验、`moon check -d`、三端各 55 项测试与 Python 线级对拍全部通过。截至 2026-12-17，CI 实际安装到的是 `moon 0.1.20261207`（`moonc v1.0.0-rc2`）：`web_api/moon.pkg` 已按新版规范显式声明 `pkgtype(kind: "foreign_library")`，仓库 `NOTICE` 的 verbatim 块已同步刷新为该版本捆绑 moonbitlang/core 的 NOTICE（新增 `async/websocket/utf8_dfa.mbt` 的 UTF-8 DFA Zlib 署名），当前 `v0.5.1` 在新版工具链下 `moon fmt --check`、`moon check -d`、三端各 134/134 测试与 Python 线级对拍全部通过。
 
 | # | 基准项 | Wasm (`mean ± σ`) | JS (`mean ± σ`) | Native MSVC (`mean ± σ`) |
 | :---: | :--- | ---: | ---: | ---: |
@@ -164,7 +164,7 @@ moonsctp/
     ├── ARCHITECTURE.md      # 分层架构、RFC 9260/3758/1982 逐条款覆盖矩阵与范围边界
     ├── SECURITY_AUDIT.md    # 红队安全对抗审计与 7 项缺陷修复闭环实录
     ├── VERIFICATION_LOG.md  # 五层验证闭环、混沌仿真与双向线级对拍实录
-    └── ROADMAP.md           # 前瞻开发路线图 (v0.4.0 → v1.0.0+)
+    └── ROADMAP.md           # 前瞻开发路线图 (v0.6.0 → v1.0.0+)
 ```
 
 - 详细架构设计、RFC 逐条款覆盖矩阵与非目标边界说明：见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
@@ -199,7 +199,7 @@ moonsctp/
 - **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
 - **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
   1. **RFC 官方向量对拍**：RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`0xE3069283`、`0x46DD794E` 等；CRC-32C 算法见 RFC 9260 §6.8 / Appendix A）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
-  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **133/133** 通过，0 警告。
+  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **134/134** 通过，0 警告。
   3. **跨语言独立对拍**：零依赖 `python harness/interop_wire.py` 用 Python 标准库独立实现无表按位 CRC-32C 与 RFC 9260 解包器，双向 **10/10 PASSED**，并对规范重编码做逐字节校验。
   4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。
 - **责任归属**：所有合入改动均经维护者审阅 diff 并通过上述门禁后才进入 `main`；AI 生成的内容不构成任何安全或正确性承诺，最终以测试与对拍结果为准。

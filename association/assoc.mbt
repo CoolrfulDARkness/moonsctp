@@ -895,8 +895,9 @@ fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
                 ])
               }
             @packet.Chunk::Data(dc) => {
-              // RFC 9260 §6.7 (I-bit): request an immediate SACK when draining
-              // in SHUTDOWN-PENDING or when the send window was exhausted.
+              // RFC 9260 §3.3.1 / §6.1 / §6.2 (I-bit; RFC 7053): request an
+              // immediate SACK when draining in SHUTDOWN-PENDING or when the
+              // send window was exhausted.
               let immediate = self.assoc_state == ShutdownPending ||
                 (batch.window_limited && k == last_data_idx)
               if immediate {
@@ -1115,6 +1116,7 @@ fn Association::handle_packet_ex(
       self.t5_deadline_ms = None
       self.send_q = None
       self.recv_t = None
+      self.hb_outstanding = []
       events.push(Event::Aborted(reason))
       return events
     }
@@ -1361,10 +1363,11 @@ fn Association::handle_packet_ex(
         }
         // RFC 9260 §6.4: remember the DATA source; SACK replies follow it.
         self.last_data_src = from
-        // RFC 9260 §6.7 (I-bit): an I=1 DATA chunk requests an immediate
-        // SACK. This implementation acknowledges every DATA chunk
-        // immediately (need_sack below), which already satisfies the I-bit
-        // contract; the flag is therefore accepted without extra buffering.
+        // RFC 9260 §3.3.1 / §6.1 / §6.2 (I-bit; RFC 7053): an I=1 DATA chunk
+        // requests an immediate SACK. This implementation acknowledges every
+        // DATA chunk immediately (need_sack below), which already satisfies
+        // the I-bit contract; the flag is therefore accepted without extra
+        // buffering.
         match self.recv_t {
           Some(rt) =>
             if !rt.has_stream(dc.stream_id) {
@@ -1554,6 +1557,7 @@ fn Association::handle_packet_ex(
         self.t5_deadline_ms = None
         self.send_q = None
         self.recv_t = None
+        self.hb_outstanding = []
         events.push(Event::Aborted(reason))
         return events
       }
@@ -1712,6 +1716,7 @@ pub fn Association::abort(self : Association, reason : Bytes) -> Unit {
   self.t5_deadline_ms = None
   self.send_q = None
   self.recv_t = None
+  self.hb_outstanding = []
 }
 
 ///|
@@ -1836,18 +1841,6 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
               Some(deadline) =>
                 if now_ms >= deadline {
                   sq.on_t3_timeout(now_ms)
-                  // RFC 9260 §8.2: a T3 expiry on the primary path charges the
-                  // per-path error counter (INACTIVE at Path.Max.Retrans).
-                  if self.multihomed() {
-                    match self.primary_path() {
-                      Some(p) => {
-                        let was = p.state
-                        p.on_t3_timeout(now_ms)
-                        note_path_transition(p, was, events)
-                      }
-                      None => ()
-                    }
-                  }
                   // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive T3
                   // timeouts without peer response destroy the TCB. Any SACK
                   // from the peer clears the counter (chaos 12).

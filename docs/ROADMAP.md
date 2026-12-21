@@ -1,30 +1,6 @@
-# MoonSCTP 前瞻开发路线图（Roadmap: `v0.5.0 → v1.0.0+`）
+# MoonSCTP 前瞻开发路线图（Roadmap: `v0.6.0 → v1.0.0+`）
 
-本路线图严格仅记录尚未进入主干的后续演进方向与验收门禁，便于后续开发者或 AI 工程会话按阶段接续推进，同时始终守住核心协议栈（`crc32c`、`cookie`、`packet`、`association`）**零外部依赖、零 FFI、三端全兼容**的架构底线。
-
----
-
-## `v0.4.0`（已发布）：RFC 9260 核心符合性阶段 A（单路径）
-
-- [x] **Cookie v2 + Tie-Tags（§5.2.2）**：76B format-v2 State Cookie（v1 64B 向后兼容），INIT-ACK 携带新随机 Initiate Tag 并复制当前 Tie-Tags；
-- [x] **Table 12 全判定（§5.2.4 / §5.2.4.1）**：Action A（对端重启原地重建 TCB + `Event::Restart` + §7.2.1 拥塞初值复位 + SHUTDOWN-ACK-SENT 例外）、Action B（同时建连）、Action C（迟到自有 Cookie）、Action D（合法重发）、未列组合静默丢弃；
-- [x] **客户端 Item B（§5.2.1）**与**意外 INIT ACK 静默丢弃（§5.2.3）**、**Stale Cookie ERROR(cause 3)（§5.2.6）**、**HostName 参数 ABORT(cause 5)（§3.3.2.1.4）**；
-- [x] **§8.4 OOTB 完整处置**：纯 Sans-I/O 无状态 API `handle_ootb`（八步矩阵）；
-- [x] **关闭态补全 + T5 guard（§9.2）**：SHUTDOWN-SENT 应答 DATA、SHUTDOWN-ACK-SENT 重发、5 × RTO.Max 守卫；
-- [x] **§16 失败上限与默认值**：`Max.Init.Retransmits=8`、`Association.Max.Retrans=10`（SACK 清零）、`RTO.Min=1000ms`；
-- [x] **零窗口探测 + Max.Burst=4（§6.1 / §7.2.1 / §16）**与 **Fast Recovery（§7.2.4）**全状态机；
-- [x] **无效流 ERROR(cause 1)（§3.3.10.1）**、**I 位（§3.3.1）**、**Unrecognized Parameter(8)（§3.2.1 Table 3 / §3.2.2）**；
-- [x] 验收门禁：全仓 88 项测试三端零警告、`.mbti` 增量仅限上述声明 API（`Event` +3 变体、`Config` +3 字段、`handle_ootb`、Cookie v2 字段、`DataChunk.immediate`、INIT/INIT-ACK 参数字段）。
-
----
-
-## `v0.5.0`（已发布）：RFC 9260 多宿主（Multi-Homing）与按路径路径管理（阶段 B）
-
-- [x] **B-1 路径状态机与地址 TLV 编解码**：§14.3 `PathState`（§6.3.1 RTO C1-C7/G1、§7.2.1/7.2.2 拥塞窗口、§8.2/§8.3 错误计数与退避）+ §3.3.2.1.1/3.3.2.1.2/3.3.2.1.5 IPv4/IPv6/Supported Address Types TLV 编解码；
-- [x] **B-2 多宿主关联核心**：§5.1.2 地址集合并去重、§5.4 nonce 路径验证（64-bit HMAC nonce + 确定性抖动 HB 引擎）、§6.4 回复路由（SACK 跟随 DATA 源）、§8.1/§8.2 关联级与路径级故障检测（`PathActive`/`PathInactive` 事件）；
-- [x] **B-3 路由发送与 PMTU**：§6.4/§6.4.1 路由发送与故障切换（快速重传原路径、T3 轮转换址 + flightsize 迁移、per-path cwnd/flightsize/RTO）、§7.3 PMTU/PMDCS/AMDCS（`MIN_PMTU=512`、PTB 降级不重分片已入队分片）、§10 ICMP 提示 API（`handle_icmp_hint`：嵌入包校验 + unreachable T=1-ABORT）、§11.1.6/11.1.9/11.1.10 ULP 路径 API（`set_primary`/`change_heartbeat`/`request_heartbeat`/`paths`）；
-- [x] **B-4 全链多宿主混沌测试（chaos 16-22）**：双路径丢包切换（§8.2 计错 → `PathInactive` → 备选送达 + flightsize 守恒）、HB 失效与复活（§5.4 nonce 变化 → `PathInactive` → HB-ACK → `PathActive`）、§5.2.4 Restart 多路径版（旧化身分片不进入新会话重组）、§8.4 OOTB 八类矩阵多宿主维度、双地址同时建连（Item B + Action B 收敛 + 地址去重）、per-path 拥塞隔离（§7.2.3）、PMTU 降升与伪造 ICMP 拒绝；
-- [x] 验收门禁：全仓 133 项测试三端通过、`moon fmt --check` / `moon info`（.mbti 增量仅限阶段 B 声明 API）/ 混沌仿真全绿；多宿主能力详见 `docs/ARCHITECTURE.md` §2.1 多宿主矩阵行与 §3.6。
+本路线图严格仅记录尚未进入主干的后续演进方向与验收门禁（已交付的 `v0.4.0` 阶段 A 核心符合性与 `v0.5.0`/`v0.5.1` 阶段 B 多宿主里程碑详见 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) 与 [`docs/VERIFICATION_LOG.md`](VERIFICATION_LOG.md)），便于后续开发者或 AI 工程会话按阶段接续推进，同时始终守住核心协议栈（`crc32c`、`cookie`、`packet`、`association`）**零外部依赖、零 FFI、三端全兼容**的架构底线。
 
 ---
 

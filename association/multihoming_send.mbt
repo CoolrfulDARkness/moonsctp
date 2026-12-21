@@ -96,8 +96,9 @@ fn Association::flush_send_queue_routed(
               }
             }
           @packet.Chunk::Data(dc) => {
-            // RFC 9260 §6.7 (I-bit): request an immediate SACK when draining
-            // in SHUTDOWN-PENDING or when the send window was exhausted.
+            // RFC 9260 §3.3.1 / §6.1 / §6.2 (I-bit; RFC 7053): request an
+            // immediate SACK when draining in SHUTDOWN-PENDING or when the
+            // send window was exhausted.
             let immediate = self.assoc_state == ShutdownPending ||
               (batch.window_limited && k == last_data_idx)
             let dc2 = if immediate { { ..dc, immediate: true, } } else { dc }

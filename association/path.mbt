@@ -55,7 +55,8 @@ pub(all) struct PathState {
   mut rto_ms : UInt64
   /// C1 gate: has an RTT measurement ever been applied to this path?
   mut has_rtt : Bool
-  /// Current path MTU in bytes (including IP headers).
+  /// Current Sans-I/O SCTP-layer path MTU in bytes (IP header overhead is
+  /// accounted for by the host; default 1500 gives PMDCS = 1476).
   mut pmtu : Int32
   /// PMDCS = PMTU - 12 (SCTP common header) - 12 (DATA chunk header).
   mut pmdcs : Int32

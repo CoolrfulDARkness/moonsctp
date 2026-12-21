@@ -88,8 +88,8 @@ pub suberror PacketError {
 }
 
 ///|
-/// RFC 9260 §3.3.1 DATA chunk. The `immediate` flag is the RFC 7053 / RFC 9260
-/// §6.7 I-bit: set by the sender when it wants an immediate SACK (e.g. while
+/// RFC 9260 §3.3.1 / §6.1 / §6.2 (I-bit; RFC 7053) DATA chunk. The `immediate`
+/// flag is set by the sender when it wants an immediate SACK (e.g. while
 /// draining in SHUTDOWN-PENDING or when the send window is full).
 #derive(Debug, Eq)
 pub(all) struct DataChunk {
@@ -325,7 +325,7 @@ fn encode_chunk_parts(chunk : Chunk) -> (Byte, Byte, Bytes) raise PacketError {
       if d.unordered {
         flags = flags | FLAG_DATA_U.to_uint()
       }
-      // RFC 9260 §6.7 (RFC 7053): I-bit requests an immediate SACK.
+      // RFC 9260 §3.3.1 / §6.1 / §6.2 (I-bit; RFC 7053): request an immediate SACK.
       if d.immediate {
         flags = flags | FLAG_DATA_I.to_uint()
       }
@@ -357,7 +357,7 @@ fn encode_chunk_parts(chunk : Chunk) -> (Byte, Byte, Bytes) raise PacketError {
         body,
         PARAM_STATE_COOKIE,
         ack.state_cookie,
-        ack.forward_tsn_supported,
+        ack.forward_tsn_supported || ack.unrecognized_params.length() > 0,
       )
       // RFC 9260 §3.2.2 / §3.3.3.1.2: echo unrecognized reportable parameters
       // copied verbatim (type, length and value) from the INIT chunk.

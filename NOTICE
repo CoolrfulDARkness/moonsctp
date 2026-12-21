@@ -18,7 +18,7 @@ embed compiled code from the MoonBit core standard library:
 In accordance with Section 4(d) of the Apache License, Version 2.0, a
 readable copy of the attribution notices contained in the NOTICE file of
 moonbitlang/core is reproduced below, verbatim and in full (retrieved from
-https://github.com/moonbitlang/core/blob/main/NOTICE on 2026-11-30; the
+https://github.com/moonbitlang/core/blob/main/NOTICE on 2026-12-17; the
 core build is resolved by the moon package manager at build time). The
 Apache-2.0 license text that applies both to moonbitlang/core and to this
 project is distributed alongside the artifact as LICENSE.txt and is also

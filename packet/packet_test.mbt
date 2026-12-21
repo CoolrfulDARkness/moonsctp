@@ -753,3 +753,29 @@ test "known address types never fall into the §3.2.1 unknown-parameter stop bra
     ]),
   )
 }
+
+///|
+test "INIT_ACK pads unaligned State Cookie before Unrecognized Parameter when forward_tsn_supported is false" {
+  let pkt = @packet.Packet::{
+    src_port: 5001U,
+    dst_port: 5000U,
+    verification_tag: 0x11223344U,
+    chunks: [
+      @packet.InitAck({
+        initiate_tag: 0x55667788U,
+        a_rwnd: 65536U,
+        num_outbound_streams: 4U,
+        num_inbound_streams: 4U,
+        initial_tsn: 2000U,
+        state_cookie: b"12345", // 5 bytes (not 4-byte aligned) -> must pad 3B before next TLV
+        forward_tsn_supported: false,
+        has_hostname: false,
+        unrecognized_params: [b"\xc1\x07\x00\x04"],
+      }),
+    ],
+  }
+  let wire = @packet.encode_packet(pkt)
+  assert_eq(wire.length() % 4, 0)
+  let decoded = @packet.decode_packet(wire[:])
+  assert_eq(decoded, pkt)
+}

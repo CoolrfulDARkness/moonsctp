@@ -5,14 +5,15 @@ pub fn crc32c(data : Bytes) -> UInt32 {
 }
 
 ///|
-/// Seals a 64-byte HMAC-SHA256 authenticated stateless SCTP state cookie.
+/// Seals a 76-byte format-v2 HMAC-SHA256 authenticated stateless SCTP state
+/// cookie (carrying RFC 9260 §5.2.2 Tie-Tags).
 pub fn seal_cookie(secret : Bytes, payload : @cookie.CookiePayload) -> Bytes {
   @cookie.seal_cookie(secret, payload)
 }
 
 ///|
-/// Verifies and opens a 64-byte HMAC-SHA256 state cookie with constant-time MAC
-/// and expiration checks.
+/// Verifies and opens a 76-byte format-v2 (or legacy 64-byte v1) HMAC-SHA256
+/// state cookie with constant-time MAC and expiration checks.
 pub fn open_cookie(
   secret : Bytes,
   cookie : Bytes,

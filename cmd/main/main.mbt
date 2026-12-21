@@ -141,7 +141,7 @@ fn run_demo() -> Unit raise {
     u32_hex(crc_zeros),
   )
   println(
-    "  PASS: 64B HMAC-SHA256 Cookie verified (" +
+    "  PASS: 76B format-v2 HMAC-SHA256 Cookie verified (" +
     cookie_wire.length().to_string() +
     "B), RFC 1982 TSN wrap (0xFFFFFFFF < 0x00000000) OK",
   )

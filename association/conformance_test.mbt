@@ -812,10 +812,10 @@ test "a15: unknown INIT parameters classified per Table 3, reported via Unrecogn
 }
 
 ///|
-/// RFC 9260 §6.7 (I-bit): when a flush stops early because the congestion
-/// window is exhausted, the LAST emitted DATA chunk carries I=1 requesting
-/// an immediate SACK; earlier chunks and the post-ack continuation chunks
-/// (flushed with the window open) leave the I-bit clear.
+/// RFC 9260 §3.3.1 / §6.1 / §6.2 (I-bit; RFC 7053): when a flush stops early
+/// because the congestion window is exhausted, the LAST emitted DATA chunk
+/// carries I=1 requesting an immediate SACK; earlier chunks and the post-ack
+/// continuation chunks (flushed with the window open) leave the I-bit clear.
 test "a14: window-limited flush marks the last DATA chunk with the I-bit" {
   let (client, server, _, _) = t12_establish()
   // One 5000B message fragments into 5 DATA chunks (4 x 1200B + 200B); the

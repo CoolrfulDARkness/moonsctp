@@ -34,9 +34,9 @@ priv struct OutChunk {
 priv struct FlushBatch {
   chunks : Array[@packet.Chunk]
   retransmitted : Int32
-  // A14 (RFC 9260 §6.7): true when the flush stopped early because the
-  // congestion window / peer rwnd was exhausted — the last DATA chunk is
-  // marked with the I-bit requesting an immediate SACK.
+  // A14 (RFC 9260 §3.3.1 / §6.1 / §6.2 I-bit; RFC 7053): true when the flush
+  // stopped early because the congestion window / peer rwnd was exhausted —
+  // the last DATA chunk is marked with the I-bit requesting an immediate SACK.
   window_limited : Bool
   // Phase-B step 3 (§6.4 routed flush): per-chunk destination token, first-
   // transmission marker and T3-re-arm marker, parallel to `chunks`.

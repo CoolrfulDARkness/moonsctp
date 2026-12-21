@@ -58,11 +58,11 @@ flowchart TD
 
     ASSOC --> PKT
     ASSOC --> COOKIE
-    ASSOC -.->|仅测试依赖 for test| CRC
+    ASSOC --> CRC
     PKT --> CRC
 ```
 
-> 依赖说明：`association/moon.pkg` 的**运行时**依赖只有 `cookie` 与 `packet`；`crc32c` 以 `for "test"` 形式引入，仅用于 `association/adversarial_test.mbt` 中独立复算报文校验和以验证篡改检测，生产路径的验签完全由 `@packet.decode_packet` 单次完成（见 §3.1）。
+> 依赖说明：`association/moon.pkg` 运行时依赖 `cookie`、`packet` 与 `crc32c`——其中 `crc32c` 在运行时仅用于 `association/multihoming.mbt`（`append_address_tlvs` 拼接多宿主 INIT/INIT ACK 地址 TLV 后的单次重算校验和），并在 `association/adversarial_test.mbt` 中辅助构造对抗报文；收包热路径验签仍严格由 `@packet.decode_packet` 单次完成（见 §3.1）。
 
 ### 1.1 包职责与 `.mbti` 公共接口边界
 
@@ -73,7 +73,7 @@ flowchart TD
 | `crc32c` | 无 | `Crc32c`（`new`/`update`/`update_view`/`finalize`）、`crc32c`、`crc32c_view`、`sctp_packet_checksum` | 零依赖；`Crc32c` 内部寄存器 `state` 严格 `priv` 隐藏（`// private fields`），4×256 切片表为包私有常量 |
 | `cookie` | 无 | `COOKIE_WIRE_LEN_V1`（64B v1，向后兼容）、`COOKIE_WIRE_LEN`（76B format v2）、`COOKIE_FORMAT_V2`、`CookieError`（`InvalidLength`/`InvalidMac`/`Expired`）、`CookiePayload`（11 字段，含 `format_version` 与 Tie-Tags）、`sha256`、`hmac_sha256`、`ct_eq`、`seal_cookie`、`open_cookie` | 零依赖；`open_cookie` 先校验长度（v1/v2 双格式兼容）、再恒定时间验 HMAC、再校生命周期；v2 载荷携带 RFC 9260 §5.2.2 Tie-Tags |
 | `packet` | `crc32c` | 14 项 `CHUNK_*` 常量、4 项 `FLAG_DATA_*` 常量、`COMMON_HEADER_LEN`（12B）、`PacketError`（8 变体）、`Packet`、`Chunk`（14 类变体）及各 Chunk 结构体、`encode_packet`、`decode_packet`、RFC 1982 `tsn_lt`/`tsn_le`/`tsn_gt`/`tsn_ge`/`tsn_diff`/`ssn_lt`/`ssn_le`/`ssn_inc` | 纯无状态线级编解码，严格校验小端 CRC-32C、4B 边界与未知 Chunk 策略 |
-| `association` | `cookie`, `packet`（`crc32c` 仅 `for "test"`） | `DEFAULT_*` 常量（含 §16 的 `DEFAULT_RTO_MIN_MS=1000`、`DEFAULT_MAX_INIT_RETRANSMITS=8`、`DEFAULT_ASSOC_MAX_RETRANSMITS=10`、`DEFAULT_MAX_BURST=4`、阶段 B 的 `DEFAULT_PATH_MAX_RETRANSMITS=5`、`DEFAULT_HB_INTERVAL_MS=30000`、`DEFAULT_AM_DCS=1476`、`MIN_PMTU=512`）、`AssocError`（6 变体）、`AssocState`（8 状态）、`ReliabilityPolicy`（`Reliable`/`MaxRetransmits`/`TimedMs`）、`SendOptions`、`DeliveredMessage`、`Event`（9 变体，含 `Restart`/`PathActive`/`PathInactive`）、`Config`（`default_client`/`default_server`，含多宿主字段 `local_addresses`/`hb_interval_ms`/`path_max_retrans`）、`PathState`/`PathStateKind`、`RoutedPacket`、`AssocStats`、`Association`（`new_client`/`new_server`/`process_stateless_init`/`connect`/`handle_packet`/`handle_packet_from`/`handle_ootb`/`send`/`send_heartbeat`/`tick`/`poll_outbound`/`poll_outbound_routed`/`set_primary`/`paths`/`path_at`/`path_count`/`primary_path_index`/`matches_tcb`/`handle_icmp_hint`/`change_heartbeat`/`request_heartbeat`/`shutdown`/`abort`/`state`/`stats`）、`path_new` | `Association` 全部内部状态字段（发送队列、接收队列、`cookie_secret`、重放缓存、拥塞窗口、RTO、路径表）严格 `priv` 隐藏（`// private fields`） |
+| `association` | `cookie`, `packet`, `crc32c` | `DEFAULT_*` 常量（含 §16 的 `DEFAULT_RTO_MIN_MS=1000`、`DEFAULT_MAX_INIT_RETRANSMITS=8`、`DEFAULT_ASSOC_MAX_RETRANSMITS=10`、`DEFAULT_MAX_BURST=4`、阶段 B 的 `DEFAULT_PATH_MAX_RETRANSMITS=5`、`DEFAULT_HB_INTERVAL_MS=30000`、`DEFAULT_AM_DCS=1476`、`MIN_PMTU=512`）、`AssocError`（6 变体）、`AssocState`（8 状态）、`ReliabilityPolicy`（`Reliable`/`MaxRetransmits`/`TimedMs`）、`SendOptions`、`DeliveredMessage`、`Event`（9 变体，含 `Restart`/`PathActive`/`PathInactive`）、`Config`（`default_client`/`default_server`，含多宿主字段 `local_addresses`/`hb_interval_ms`/`path_max_retrans`）、`PathState`/`PathStateKind`、`RoutedPacket`、`AssocStats`、`Association`（`new_client`/`new_server`/`process_stateless_init`/`connect`/`handle_packet`/`handle_packet_from`/`handle_ootb`/`send`/`send_heartbeat`/`tick`/`poll_outbound`/`poll_outbound_routed`/`set_primary`/`paths`/`path_at`/`path_count`/`primary_path_index`/`matches_tcb`/`handle_icmp_hint`/`change_heartbeat`/`request_heartbeat`/`shutdown`/`abort`/`state`/`stats`）、`path_new` | `Association` 全部内部状态字段（发送队列、接收队列、`cookie_secret`、重放缓存、拥塞窗口、RTO、路径表）严格 `priv` 隐藏（`// private fields`） |
 | `moonsctp`（根门面） | `association`, `cookie`, `packet`, `crc32c` | 顶层便捷入口：`crc32c`、`seal_cookie`、`open_cookie`、`encode_packet`、`decode_packet`、`new_client`、`new_server`、`process_stateless_init`、`client_config`、`server_config`、`reliable_opts`、`unordered_opts`、`partial_retransmit_opts`、`partial_timed_opts`、`run_handshake_loop` | 面向 `mooncakes.io` 用户的低门槛统一导入面 |
 
 ---
