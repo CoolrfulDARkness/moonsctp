@@ -85,8 +85,8 @@ test "adv 01: corrupted CRC-32C single bit flip rejected with SecurityViolation"
 test "adv 02: spoofed non-zero Verification Tag on DATA silently discarded per RFC 9260 8.5" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0xDEAD0001U,
     chunks: [
       @packet.Chunk::Data({
@@ -120,8 +120,8 @@ test "adv 02: spoofed non-zero Verification Tag on DATA silently discarded per R
 test "adv 03: zero Verification Tag on DATA silently discarded per RFC 9260 8.5" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Data({
@@ -150,8 +150,8 @@ test "adv 03: zero Verification Tag on DATA silently discarded per RFC 9260 8.5"
 test "adv 04: zero Verification Tag on SACK silently discarded per RFC 9260 8.5" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Sack({
@@ -180,8 +180,8 @@ test "adv 04: zero Verification Tag on SACK silently discarded per RFC 9260 8.5"
 test "adv 05: zero Verification Tag on SHUTDOWN silently discarded per RFC 9260 8.5" {
   let (_, server, c_cfg, s_cfg) = adv_establish()
   let forged = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [@packet.Chunk::Shutdown(1999U)],
   })
@@ -210,9 +210,9 @@ test "adv 06: single-bit tampered HMAC State Cookie rejected" {
   }
   let bad_cookie = flip_byte_at(valid_cookie, 10)
   let ce_forged = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieEcho(bad_cookie)],
   })
   let server = @association.Association::new_server(s_cfg)
@@ -245,7 +245,7 @@ test "adv 07: expired State Cookie rejected" {
   try {
     let _ = server.handle_packet(
       ce[0][:],
-      100UL + s_cfg.cookie_lifetime_ms + 1UL,
+      100UL + s_cfg.cookie_lifetime_ms() + 1UL,
     )
   } catch {
     @association.SecurityViolation(_) => caught = true
@@ -259,10 +259,10 @@ test "adv 07: expired State Cookie rejected" {
 test "adv 08: cookie signed with wrong server secret rejected" {
   let (c_cfg, s_cfg) = adv_configs()
   let rogue_cfg = @association.Config::default_server(
-    s_cfg.local_port,
-    s_cfg.remote_port,
-    s_cfg.local_vtag,
-    s_cfg.initial_tsn,
+    s_cfg.local_port(),
+    s_cfg.remote_port(),
+    s_cfg.local_vtag(),
+    s_cfg.initial_tsn(),
     b"wrong-attacker-secret-key-000000!",
     num_outbound_streams=4U,
     num_inbound_streams=4U,
@@ -348,7 +348,7 @@ test "adv 10: stateless SYN flood defense handles 100 forged INITs with zero ses
   for i = 0; i < 100; i = i + 1 {
     let forged_init = encode_raw({
       src_port: (10000 + i).reinterpret_as_uint(),
-      dst_port: s_cfg.local_port,
+      dst_port: s_cfg.local_port(),
       verification_tag: 0U,
       chunks: [
         @packet.Chunk::Init({
@@ -385,7 +385,7 @@ test "adv 11: INIT with zero initiate_tag rejected" {
   let (_, s_cfg) = adv_configs()
   let bad_init = encode_raw({
     src_port: 4000U,
-    dst_port: s_cfg.local_port,
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
@@ -420,7 +420,7 @@ test "adv 12: INIT with zero stream counts rejected" {
   let (_, s_cfg) = adv_configs()
   let bad_init = encode_raw({
     src_port: 4000U,
-    dst_port: s_cfg.local_port,
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
@@ -455,7 +455,7 @@ test "adv 13: INIT with non-zero Verification Tag rejected" {
   let (_, s_cfg) = adv_configs()
   let bad_init = encode_raw({
     src_port: 4000U,
-    dst_port: s_cfg.local_port,
+    dst_port: s_cfg.local_port(),
     verification_tag: 0x12345678U,
     chunks: [
       @packet.Chunk::Init({
@@ -489,9 +489,9 @@ test "adv 14: premature DATA injected before handshake rejected" {
   let (c_cfg, s_cfg) = adv_configs()
   let server = @association.Association::new_server(s_cfg)
   let early_data = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Data({
         tsn: 1000U,
@@ -523,9 +523,9 @@ test "adv 15: premature COOKIE_ACK injected in CookieWait rejected" {
   let _ = client.connect(0UL)
   assert_eq(client.state(), @association.AssocState::CookieWait)
   let early_ca = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
-    verification_tag: c_cfg.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
+    verification_tag: c_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieAck],
   })
   let mut caught = false
@@ -546,9 +546,9 @@ test "adv 16: premature SHUTDOWN injected in CookieWait silently discarded per R
   let _ = client.connect(0UL)
   assert_eq(client.state(), @association.AssocState::CookieWait)
   let early_sd = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
-    verification_tag: c_cfg.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
+    verification_tag: c_cfg.local_vtag(),
     chunks: [@packet.Chunk::Shutdown(0U)],
   })
   // RFC 9260 Section 9.2: a SHUTDOWN chunk arriving while the handshake is
@@ -564,8 +564,8 @@ test "adv 16: premature SHUTDOWN injected in CookieWait silently discarded per R
 test "adv 17: forged ABORT with wrong Verification Tag silently ignored" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
   let forged_abort = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0xBAD0F00DU,
     chunks: [@packet.Chunk::Abort(false, [{ code: 12U, info: b"hijack", }])],
   })
@@ -596,16 +596,8 @@ test "adv 18: valid ABORT with matching Verification Tag closes association" {
 ///|
 test "adv 19: anti-OOM max_message_size enforced on both send and fragmented receive" {
   let (c_cfg, s_cfg) = adv_configs()
-  let small_c_cfg : @association.Config = {
-    ..c_cfg,
-    max_payload_size: 256,
-    max_message_size: 512,
-  }
-  let small_s_cfg : @association.Config = {
-    ..s_cfg,
-    max_payload_size: 256,
-    max_message_size: 512,
-  }
+  let small_c_cfg = c_cfg.with_max_payload_size(256).with_max_message_size(512)
+  let small_s_cfg = s_cfg.with_max_payload_size(256).with_max_message_size(512)
   let client = @association.Association::new_client(small_c_cfg)
   let init_pkts = client.connect(0UL)
   let init_ack = @association.Association::process_stateless_init(
@@ -632,9 +624,9 @@ test "adv 19: anti-OOM max_message_size enforced on both send and fragmented rec
   // 2. Fragmented reassembly OOM attack (3 x 200B = 600B > 512B) rejected on receive!
   let frag_payload = Bytes::make(200, b'\x42')
   let p1 = encode_raw({
-    src_port: small_c_cfg.local_port,
-    dst_port: small_s_cfg.local_port,
-    verification_tag: small_s_cfg.local_vtag,
+    src_port: small_c_cfg.local_port(),
+    dst_port: small_s_cfg.local_port(),
+    verification_tag: small_s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Data({
         tsn: 1000U,
@@ -650,9 +642,9 @@ test "adv 19: anti-OOM max_message_size enforced on both send and fragmented rec
     ],
   })
   let p2 = encode_raw({
-    src_port: small_c_cfg.local_port,
-    dst_port: small_s_cfg.local_port,
-    verification_tag: small_s_cfg.local_vtag,
+    src_port: small_c_cfg.local_port(),
+    dst_port: small_s_cfg.local_port(),
+    verification_tag: small_s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Data({
         tsn: 1001U,
@@ -668,9 +660,9 @@ test "adv 19: anti-OOM max_message_size enforced on both send and fragmented rec
     ],
   })
   let p3 = encode_raw({
-    src_port: small_c_cfg.local_port,
-    dst_port: small_s_cfg.local_port,
-    verification_tag: small_s_cfg.local_vtag,
+    src_port: small_c_cfg.local_port(),
+    dst_port: small_s_cfg.local_port(),
+    verification_tag: small_s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Data({
         tsn: 1002U,
@@ -702,14 +694,14 @@ test "adv 20: unknown critical chunk type rejected with PacketError" {
   let (_, server, c_cfg, s_cfg) = adv_establish()
   // Hand-craft packet with chunk type 0x20 (top 2 bits = 00 -> stop/critical) and valid CRC-32C
   let buf : FixedArray[Byte] = FixedArray::make(16, b'\x00')
-  buf[0] = ((c_cfg.local_port >> 8) & 0xFFU).to_byte()
-  buf[1] = (c_cfg.local_port & 0xFFU).to_byte()
-  buf[2] = ((s_cfg.local_port >> 8) & 0xFFU).to_byte()
-  buf[3] = (s_cfg.local_port & 0xFFU).to_byte()
-  buf[4] = ((s_cfg.local_vtag >> 24) & 0xFFU).to_byte()
-  buf[5] = ((s_cfg.local_vtag >> 16) & 0xFFU).to_byte()
-  buf[6] = ((s_cfg.local_vtag >> 8) & 0xFFU).to_byte()
-  buf[7] = (s_cfg.local_vtag & 0xFFU).to_byte()
+  buf[0] = ((c_cfg.local_port() >> 8) & 0xFFU).to_byte()
+  buf[1] = (c_cfg.local_port() & 0xFFU).to_byte()
+  buf[2] = ((s_cfg.local_port() >> 8) & 0xFFU).to_byte()
+  buf[3] = (s_cfg.local_port() & 0xFFU).to_byte()
+  buf[4] = ((s_cfg.local_vtag() >> 24) & 0xFFU).to_byte()
+  buf[5] = ((s_cfg.local_vtag() >> 16) & 0xFFU).to_byte()
+  buf[6] = ((s_cfg.local_vtag() >> 8) & 0xFFU).to_byte()
+  buf[7] = (s_cfg.local_vtag() & 0xFFU).to_byte()
   buf[12] = b'\x20'
   buf[13] = b'\x00'
   buf[14] = b'\x00'
@@ -746,9 +738,9 @@ test "adv 21: out-of-range Stream ID rejected on send; receive acknowledged with
   // dropped, but the packet is not killed — the TSN is still acknowledged
   // and ERROR(Invalid Stream Identifier, cause 1) is returned to the sender.
   let bad_rx = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Data({
         tsn: 1000U,
@@ -820,7 +812,7 @@ test "adv 33: OOTB SHUTDOWN_ACK answered with SHUTDOWN_COMPLETE (T=1, reflected 
   let cfg = adv_ootb_cfg()
   let ootb = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5AU,
     chunks: [@packet.Chunk::ShutdownAck],
   })
@@ -841,7 +833,7 @@ test "adv 34: OOTB DATA answered with ABORT (T=1, reflected vtag)" {
   let cfg = adv_ootb_cfg()
   let ootb = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5BU,
     chunks: [
       @packet.Chunk::Data({
@@ -873,7 +865,7 @@ test "adv 35: OOTB SACK answered with ABORT (T=1, reflected vtag)" {
   let cfg = adv_ootb_cfg()
   let ootb = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5CU,
     chunks: [
       @packet.Chunk::Sack({
@@ -901,7 +893,7 @@ test "adv 36: OOTB ABORT silently discarded" {
   let cfg = adv_ootb_cfg()
   let ootb = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5DU,
     chunks: [@packet.Chunk::Abort(false, [{ code: 12U, info: b"ootb", }])],
   })
@@ -915,7 +907,7 @@ test "adv 37: OOTB INIT processed statelessly into INIT ACK" {
   let cfg = adv_ootb_cfg()
   let ootb = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
@@ -939,7 +931,7 @@ test "adv 37: OOTB INIT processed statelessly into INIT ACK" {
   assert_eq(pkt.verification_tag, 0x07112233U)
   match pkt.chunks[0] {
     @packet.Chunk::InitAck(ack) => {
-      assert_eq(ack.initiate_tag, cfg.local_vtag)
+      assert_eq(ack.initiate_tag, cfg.local_vtag())
       assert_true(ack.state_cookie.length() == @cookie.COOKIE_WIRE_LEN)
     }
     _ => abort("expected INIT ACK chunk")
@@ -952,14 +944,14 @@ test "adv 38: OOTB SHUTDOWN_COMPLETE silently discarded" {
   let cfg = adv_ootb_cfg()
   let ootb_t1 = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5EU,
     chunks: [@packet.Chunk::ShutdownComplete(true)],
   })
   assert_eq(@association.handle_ootb(cfg, ootb_t1[:], 10UL), None)
   let ootb_t0 = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5EU,
     chunks: [@packet.Chunk::ShutdownComplete(false)],
   })
@@ -973,14 +965,14 @@ test "adv 39: OOTB ERROR silently discarded" {
   let cfg = adv_ootb_cfg()
   let ootb = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5FU,
     chunks: [@packet.Chunk::Error([{ code: 3U, info: b"\x00\x00\x00\x00", }])],
   })
   assert_eq(@association.handle_ootb(cfg, ootb[:], 10UL), None)
   let ootb2 = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A5FU,
     chunks: [
       @packet.Chunk::Error([{ code: 13U, info: b"protocol violation", }]),
@@ -995,7 +987,7 @@ test "adv 40: OOTB COOKIE_ACK silently discarded" {
   let cfg = adv_ootb_cfg()
   let ootb = encode_raw({
     src_port: 4444U,
-    dst_port: cfg.local_port,
+    dst_port: cfg.local_port(),
     verification_tag: 0x5A5A5A60U,
     chunks: [@packet.Chunk::CookieAck],
   })
@@ -1015,8 +1007,8 @@ test "adv 41: Host Name Address parameter in INIT answered with ABORT (cause 5)"
   let buf : FixedArray[Byte] = FixedArray::make(12 + 28, b'\x00')
   buf[0] = b'\x0F'
   buf[1] = b'\xA0'
-  buf[2] = ((s_cfg.local_port >> 8) & 0xFFU).to_byte()
-  buf[3] = (s_cfg.local_port & 0xFFU).to_byte()
+  buf[2] = ((s_cfg.local_port() >> 8) & 0xFFU).to_byte()
+  buf[3] = (s_cfg.local_port() & 0xFFU).to_byte()
   // verification tag stays 0
   buf[12] = b'\x01' // INIT
   buf[13] = b'\x00'
@@ -1097,8 +1089,8 @@ test "adv 42: client in CookieWait answers INIT per Item B without state change"
   assert_eq(client.state(), @association.AssocState::CookieWait)
   // A peer initiates towards us at the same time (initialization collision).
   let peer_init = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
@@ -1123,18 +1115,18 @@ test "adv 42: client in CookieWait answers INIT per Item B without state change"
   match pkt.chunks[0] {
     @packet.Chunk::InitAck(ack) => {
       // Original parameters: the client's own Initiate Tag, unchanged.
-      assert_eq(ack.initiate_tag, c_cfg.local_vtag)
-      assert_eq(ack.initial_tsn, c_cfg.initial_tsn)
+      assert_eq(ack.initiate_tag, c_cfg.local_vtag())
+      assert_eq(ack.initial_tsn, c_cfg.initial_tsn())
     }
     _ => abort("expected INIT ACK chunk")
   }
   // T1-init is untouched: the next tick retransmits the original INIT.
-  let _ = client.tick(10UL + c_cfg.rto_initial_ms)
+  let _ = client.tick(10UL + c_cfg.rto_initial_ms())
   let retx = client.poll_outbound()
   assert_eq(retx.length(), 1)
   let retx_pkt = adv_decode_single(retx[0])
   match retx_pkt.chunks[0] {
-    @packet.Chunk::Init(ic) => assert_eq(ic.initiate_tag, c_cfg.local_vtag)
+    @packet.Chunk::Init(ic) => assert_eq(ic.initiate_tag, c_cfg.local_vtag())
     _ => abort("expected INIT retransmission")
   }
   assert_eq(client.state(), @association.AssocState::CookieWait)
@@ -1151,9 +1143,9 @@ test "adv 43: client in CookieWait answers SHUTDOWN_ACK with SHUTDOWN_COMPLETE (
   let _ = client.connect(0UL)
   assert_eq(client.state(), @association.AssocState::CookieWait)
   let sda = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
-    verification_tag: c_cfg.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
+    verification_tag: c_cfg.local_vtag(),
     chunks: [@packet.Chunk::ShutdownAck],
   })
   let evs = client.handle_packet(sda[:], 10UL)
@@ -1162,7 +1154,7 @@ test "adv 43: client in CookieWait answers SHUTDOWN_ACK with SHUTDOWN_COMPLETE (
   let out = client.poll_outbound()
   assert_eq(out.length(), 1)
   let pkt = adv_decode_single(out[0])
-  assert_eq(pkt.verification_tag, c_cfg.local_vtag)
+  assert_eq(pkt.verification_tag, c_cfg.local_vtag())
   assert_eq(pkt.chunks, [@packet.Chunk::ShutdownComplete(true)])
 }
 
@@ -1228,14 +1220,14 @@ test "adv 24: truncated packet and malformed chunk length DoS rejected" {
 
   // 2. Malformed chunk length = 2 (< 4) with valid CRC-32C
   let buf : FixedArray[Byte] = FixedArray::make(16, b'\x00')
-  buf[0] = ((c_cfg.local_port >> 8) & 0xFFU).to_byte()
-  buf[1] = (c_cfg.local_port & 0xFFU).to_byte()
-  buf[2] = ((s_cfg.local_port >> 8) & 0xFFU).to_byte()
-  buf[3] = (s_cfg.local_port & 0xFFU).to_byte()
-  buf[4] = ((s_cfg.local_vtag >> 24) & 0xFFU).to_byte()
-  buf[5] = ((s_cfg.local_vtag >> 16) & 0xFFU).to_byte()
-  buf[6] = ((s_cfg.local_vtag >> 8) & 0xFFU).to_byte()
-  buf[7] = (s_cfg.local_vtag & 0xFFU).to_byte()
+  buf[0] = ((c_cfg.local_port() >> 8) & 0xFFU).to_byte()
+  buf[1] = (c_cfg.local_port() & 0xFFU).to_byte()
+  buf[2] = ((s_cfg.local_port() >> 8) & 0xFFU).to_byte()
+  buf[3] = (s_cfg.local_port() & 0xFFU).to_byte()
+  buf[4] = ((s_cfg.local_vtag() >> 24) & 0xFFU).to_byte()
+  buf[5] = ((s_cfg.local_vtag() >> 16) & 0xFFU).to_byte()
+  buf[6] = ((s_cfg.local_vtag() >> 8) & 0xFFU).to_byte()
+  buf[7] = (s_cfg.local_vtag() & 0xFFU).to_byte()
   buf[12] = b'\x00'
   buf[13] = b'\x00'
   buf[14] = b'\x00'
@@ -1264,7 +1256,9 @@ test "adv 25: invalid Config parameters rejected with InvalidConfig" {
 
   let mut e1 = false
   try {
-    let _ = @association.Association::new_client({ ..c_cfg, local_vtag: 0U, })
+    let _ = @association.Association::new_client(
+      c_cfg.with_identity(local_vtag=0U),
+    )
   } catch {
     @association.InvalidConfig(_) => e1 = true
     _ => ()
@@ -1273,10 +1267,9 @@ test "adv 25: invalid Config parameters rejected with InvalidConfig" {
 
   let mut e2 = false
   try {
-    let _ = @association.Association::new_client({
-      ..c_cfg,
-      num_outbound_streams: 0U,
-    })
+    let _ = @association.Association::new_client(
+      c_cfg.with_streams(num_outbound_streams=0U),
+    )
   } catch {
     @association.InvalidConfig(_) => e2 = true
     _ => ()
@@ -1285,10 +1278,7 @@ test "adv 25: invalid Config parameters rejected with InvalidConfig" {
 
   let mut e3 = false
   try {
-    let _ = @association.Association::new_server({
-      ..s_cfg,
-      cookie_secret: b"",
-    })
+    let _ = @association.Association::new_server(s_cfg.with_cookie_secret(b""))
   } catch {
     @association.InvalidConfig(_) => e3 = true
     _ => ()
@@ -1297,10 +1287,7 @@ test "adv 25: invalid Config parameters rejected with InvalidConfig" {
 
   let mut e4 = false
   try {
-    let _ = @association.Association::new_client({
-      ..c_cfg,
-      max_payload_size: 8,
-    })
+    let _ = @association.Association::new_client(c_cfg.with_max_payload_size(8))
   } catch {
     @association.InvalidConfig(_) => e4 = true
     _ => ()
@@ -1321,8 +1308,8 @@ test "adv 26: foreign stateless COOKIE_ECHO on Established server classified per
   // attacker because the stateless mint carries no Tie-Tags (and only
   // HMAC-bound §5.2.2 cookies carry matching ones).
   let attacker_init = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
@@ -1350,9 +1337,9 @@ test "adv 26: foreign stateless COOKIE_ECHO on Established server classified per
     _ => abort("expected INIT_ACK")
   }
   let hijack_pkt = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieEcho(fresh_cookie)],
   })
   // Structured Table 12 disposal: no exception, COOKIE ACK emitted, state
@@ -1389,9 +1376,9 @@ test "adv 26: foreign stateless COOKIE_ECHO on Established server classified per
 test "adv 27: mismatched src/dst port rejected with SecurityViolation" {
   let (_, server, c_cfg, s_cfg) = adv_establish()
   let wrong_dst = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port + 1U,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port() + 1U,
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::Heartbeat(b"hb")],
   })
   let mut dst_err = false
@@ -1404,9 +1391,9 @@ test "adv 27: mismatched src/dst port rejected with SecurityViolation" {
   assert_true(dst_err)
 
   let wrong_src = encode_raw({
-    src_port: c_cfg.local_port + 9U,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port() + 9U,
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::Heartbeat(b"hb")],
   })
   let mut src_err = false
@@ -1423,12 +1410,12 @@ test "adv 27: mismatched src/dst port rejected with SecurityViolation" {
 test "adv 28: future SACK cum_tsn_ack >= next_tsn ignored without dropping future data" {
   let (client, server, c_cfg, s_cfg) = adv_establish()
   let future_sack = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
-    verification_tag: c_cfg.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
+    verification_tag: c_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Sack({
-        cum_tsn_ack: c_cfg.initial_tsn + 500U,
+        cum_tsn_ack: c_cfg.initial_tsn() + 500U,
         a_rwnd: 65536U,
         gap_blocks: [],
         dup_tsns: [],
@@ -1460,9 +1447,9 @@ test "adv 29: stale/backward FORWARD_TSN never corrupts ordered stream next_ssn"
 
   // Inject stale FORWARD_TSN with new_cum_tsn == current cum_tsn (1000) trying to skip ssn=5
   let stale_ft = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::ForwardTsn({
         new_cum_tsn: 1000U,
@@ -1485,9 +1472,9 @@ test "adv 30: far-ahead OOO TSN flood bounded and high-bit a_rwnd (0x80000000) n
   // Flood far-ahead TSNs (> 4096 ahead) — must be silently dropped without OOM or SACK blowup
   for k = 0; k < 20; k = k + 1 {
     let far_pkt = encode_raw({
-      src_port: c_cfg.local_port,
-      dst_port: s_cfg.local_port,
-      verification_tag: s_cfg.local_vtag,
+      src_port: c_cfg.local_port(),
+      dst_port: s_cfg.local_port(),
+      verification_tag: s_cfg.local_vtag(),
       chunks: [
         @packet.Chunk::Data({
           tsn: 1000U + 10000U + (k * 2).reinterpret_as_uint(),
@@ -1513,9 +1500,9 @@ test "adv 30: far-ahead OOO TSN flood bounded and high-bit a_rwnd (0x80000000) n
   let _ = server.handle_packet(p0[0][:], 210UL)
   let _ = server.poll_outbound()
   let high_rwnd_sack = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
-    verification_tag: c_cfg.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
+    verification_tag: c_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Sack({
         cum_tsn_ack: 1000U,
@@ -1540,12 +1527,12 @@ test "adv 31: forged-MAC COOKIE_ECHO in Established rejected with session intact
   // same-association COOKIE_ECHO (RFC 9260 Section 5.2.4 steps 1-2 come
   // before any tag comparison).
   let attacker_init = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
-        initiate_tag: c_cfg.local_vtag,
+        initiate_tag: c_cfg.local_vtag(),
         a_rwnd: 65536U,
         num_outbound_streams: 4U,
         num_inbound_streams: 4U,
@@ -1570,9 +1557,9 @@ test "adv 31: forged-MAC COOKIE_ECHO in Established rejected with session intact
   }
   let forged = flip_byte_at(fresh_cookie, fresh_cookie.length() - 1)
   let forged_pkt = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieEcho(forged)],
   })
   let mut caught = false
@@ -1599,26 +1586,29 @@ test "adv 32: expired COOKIE_ECHO of a foreign association answered with ERROR(S
   // Section 5.2.4 step 3 — expired cookies whose tags do not both match the
   // current association are discarded and answered with ERROR(Stale Cookie,
   // cause 3) while the association state stays untouched.
-  let foreign_expired = @cookie.seal_cookie(s_cfg.cookie_secret, {
-    local_vtag: s_cfg.local_vtag,
-    peer_vtag: 0xFEEDF00DU,
-    local_tsn: 42U,
-    peer_tsn: 43U,
-    out_streams: 4U,
-    in_streams: 4U,
-    peer_arwnd: 65536U,
-    created_ms: 1UL,
-    format_version: @cookie.COOKIE_FORMAT_V2,
-    local_tie_tag: 0U,
-    peer_tie_tag: 0U,
-  })
+  let foreign_expired = @cookie.seal_cookie(
+    b"adversarial-server-hmac-secret-32",
+    {
+      local_vtag: s_cfg.local_vtag(),
+      peer_vtag: 0xFEEDF00DU,
+      local_tsn: 42U,
+      peer_tsn: 43U,
+      out_streams: 4U,
+      in_streams: 4U,
+      peer_arwnd: 65536U,
+      created_ms: 1UL,
+      format_version: @cookie.COOKIE_FORMAT_V2,
+      local_tie_tag: 0U,
+      peer_tie_tag: 0U,
+    },
+  )
   let foreign_pkt = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieEcho(foreign_expired)],
   })
-  let now = 100UL + s_cfg.cookie_lifetime_ms + 1UL
+  let now = 100UL + s_cfg.cookie_lifetime_ms() + 1UL
   let evs = server.handle_packet(foreign_pkt[:], now)
   assert_eq(evs.length(), 0)
   assert_eq(server.state(), @association.AssocState::Established)

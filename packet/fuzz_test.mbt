@@ -116,39 +116,149 @@ test "packet fuzz: malformed TLV lengths and nested padding never panic" {
 }
 
 ///|
+/// Decodes `raw` and returns the error variant name, or `"ok"` on success.
+fn fuzz_decode_outcome(raw : Bytes) -> String {
+  let res : @packet.Packet? = Some(@packet.decode_packet(raw[:])) catch {
+    @packet.TooShort(_) => return "TooShort"
+    @packet.BadChecksum(_, _) => return "BadChecksum"
+    @packet.InvalidChunkLength(_) => return "InvalidChunkLength"
+    @packet.TruncatedChunk => return "TruncatedChunk"
+    @packet.InvalidParameter(_) => return "InvalidParameter"
+    @packet.UnknownCriticalChunk(_) => return "UnknownCriticalChunk"
+    @packet.InvalidFlags(_) => return "InvalidFlags"
+    @packet.ProtocolViolation(_) => return "ProtocolViolation"
+  }
+  match res {
+    Some(_) => "ok"
+    None => "none"
+  }
+}
+
+///|
 test "packet fuzz: hand-crafted malformed chunks and extreme SACK windows" {
   // DATA chunk with chunk_len 15 (< 16), reserved flag bits, and 0-length payload.
   let bad_data_len : Bytes = b"\x00\x00\x00\x0f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(bad_data_len)))
+  assert_eq(
+    fuzz_decode_outcome(fuzz_wrap_chunk(bad_data_len)),
+    "InvalidChunkLength",
+  )
   let bad_data_flags : Bytes = b"\x00\xf0\x00\x10\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(bad_data_flags)))
+  assert_eq(
+    fuzz_decode_outcome(fuzz_wrap_chunk(bad_data_flags)),
+    "InvalidFlags",
+  )
   let zero_payload_data : Bytes = b"\x00\x03\x00\x10\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(zero_payload_data)))
-  // SACK with extreme a_rwnd, gap count/dup count larger than the body, and
-  // gap blocks with start=0 / end<start / end=65535.
+  assert_eq(fuzz_decode_outcome(fuzz_wrap_chunk(zero_payload_data)), "ok")
+  // SACK with gap count/dup count larger than the body.
   let sack_huge_counts : Bytes = b"\x03\x00\x00\x10\x00\x00\x00\x01\xff\xff\xff\xff\xff\xff\xff\xff"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(sack_huge_counts)))
-  let sack_extreme : Bytes = b"\x03\x00\x00\x20\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(sack_extreme)))
-  // FORWARD_TSN with stream count larger than the body.
-  let ft_bad : Bytes = b"\xc0\x00\x00\x08\x00\x00\x00\x01\xff\xff\x00\x00"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(ft_bad)))
+  assert_eq(
+    fuzz_decode_outcome(fuzz_wrap_chunk(sack_huge_counts)),
+    "InvalidChunkLength",
+  )
+  // SACK with extreme gap blocks: start=0, end<start, end=65535. The chunk
+  // length matches the actual 28-byte chunk so the decoder reaches the blocks.
+  let sack_extreme : Bytes = b"\x03\x00\x00\x1c\x00\x00\x00\x01\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x01\x00\x05\x00\x03\x00\x01\xff\xff"
+  let sack_wire = fuzz_wrap_chunk(sack_extreme)
+  assert_eq(fuzz_decode_outcome(sack_wire), "ok")
+  let sack_pkt = @packet.decode_packet(sack_wire[:])
+  match sack_pkt.chunks[0] {
+    @packet.Chunk::Sack(s) => {
+      assert_eq(s.gap_blocks.length(), 3)
+      assert_eq(s.gap_blocks[0].start, 0U)
+      assert_true(s.gap_blocks[1].end < s.gap_blocks[1].start)
+      assert_eq(s.gap_blocks[2].end, 65535U)
+    }
+    _ => abort("expected SACK chunk")
+  }
+  // FORWARD_TSN whose chunk_len is not a multiple of 4 (10 bytes) is rejected.
+  let ft_bad : Bytes = b"\xc0\x00\x00\x0a\x00\x00\x00\x01\x00\x00"
+  assert_eq(fuzz_decode_outcome(fuzz_wrap_chunk(ft_bad)), "InvalidChunkLength")
+  // Valid FORWARD_TSN with two stream entries decodes both.
+  let ft_ok : Bytes = b"\xc0\x00\x00\x10\x00\x00\x00\x01\x00\x00\x00\x00\x00\x01\x00\x02"
+  let ft_wire = fuzz_wrap_chunk(ft_ok)
+  assert_eq(fuzz_decode_outcome(ft_wire), "ok")
+  let ft_pkt = @packet.decode_packet(ft_wire[:])
+  match ft_pkt.chunks[0] {
+    @packet.Chunk::ForwardTsn(ft) => assert_eq(ft.streams.length(), 2)
+    _ => abort("expected FORWARD_TSN chunk")
+  }
   // HEARTBEAT with malformed info TLV (length 0, length beyond body).
   let hb_bad : Bytes = b"\x04\x00\x00\x08\x00\x04\x00\x00"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(hb_bad)))
+  assert_eq(fuzz_decode_outcome(fuzz_wrap_chunk(hb_bad)), "InvalidParameter")
   let hb_bad2 : Bytes = b"\x04\x00\x00\x0c\x00\x01\x00\xff\x00\x00\x00\x00"
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(hb_bad2)))
-  // Unknown chunk types with all four top-bit actions.
-  for t = 0; t < 4; t = t + 1 {
-    let ctype = (t * 0x40).to_byte()
+  assert_eq(fuzz_decode_outcome(fuzz_wrap_chunk(hb_bad2)), "InvalidParameter")
+  // Unknown chunk types with all four top-bit actions (0x0d/0x41 critical,
+  // 0x81/0xc1 skippable; 0xc0 is FORWARD_TSN and is not used here).
+  let unknown_types : Array[Byte] = [b'\x0d', b'\x41', b'\x81', b'\xc1']
+  for t = 0; t < unknown_types.length(); t = t + 1 {
     let chunk : Bytes = Bytes::from_array([
-      ctype, b'\x00', b'\x00', b'\x08', b'\xaa', b'\xbb', b'\xcc', b'\xdd',
+      unknown_types[t],
+      b'\x00',
+      b'\x00',
+      b'\x08',
+      b'\xaa',
+      b'\xbb',
+      b'\xcc',
+      b'\xdd',
     ])
-    ignore(fuzz_decode_ok(fuzz_wrap_chunk(chunk)))
+    let outcome = fuzz_decode_outcome(fuzz_wrap_chunk(chunk))
+    if t < 2 {
+      assert_eq(outcome, "UnknownCriticalChunk")
+    } else {
+      assert_eq(outcome, "ok")
+    }
   }
-  // Truncated chunk header and truncated padding.
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(b"\x00\x00\x00")))
-  ignore(fuzz_decode_ok(fuzz_wrap_chunk(b"\x00\x00\x00\x05\x01")))
+  // Truncated chunk header and truncated padding after a skippable chunk.
+  assert_eq(
+    fuzz_decode_outcome(fuzz_wrap_chunk(b"\x00\x00\x00")),
+    "TruncatedChunk",
+  )
+  assert_eq(
+    fuzz_decode_outcome(fuzz_wrap_chunk(b"\x80\x00\x00\x05\x01\x00")),
+    "TruncatedChunk",
+  )
+}
+
+///|
+test "packet fuzz: nested padding and multi-TLV INIT parameter boundaries" {
+  // INIT with: IPv4 address TLV (8B), unknown action-3 TLV with 1-byte value
+  // padded to 8B, then Forward-TSN-Supported TLV (4B).
+  let params : Bytes = b"\x00\x05\x00\x08\x0a\x00\x00\x01\xc0\x01\x00\x05\xaa\x00\x00\x00\xc0\x00\x00\x04"
+  let chunk_len = 4 + 16 + params.length()
+  let arr = FixedArray::make(chunk_len, b'\x00')
+  arr[0] = b'\x01'
+  arr[1] = b'\x00'
+  arr[2] = ((chunk_len >> 8) & 0xFF).to_byte()
+  arr[3] = (chunk_len & 0xFF).to_byte()
+  arr[4] = b'\x11'
+  arr[5] = b'\x22'
+  arr[6] = b'\x33'
+  arr[7] = b'\x44'
+  arr[8] = b'\x00'
+  arr[9] = b'\x01'
+  arr[10] = b'\x00'
+  arr[11] = b'\x00'
+  arr[12] = b'\x00'
+  arr[13] = b'\x04'
+  arr[14] = b'\x00'
+  arr[15] = b'\x04'
+  arr[16] = b'\x00'
+  arr[17] = b'\x00'
+  arr[18] = b'\x03'
+  arr[19] = b'\xe8'
+  for i = 0; i < params.length(); i = i + 1 {
+    arr[20 + i] = params[i]
+  }
+  let wire = fuzz_wrap_chunk(Bytes::from_array(arr))
+  assert_eq(fuzz_decode_outcome(wire), "ok")
+  let pkt = @packet.decode_packet(wire[:])
+  match pkt.chunks[0] {
+    @packet.Chunk::Init(init) => {
+      assert_true(init.forward_tsn_supported)
+      assert_eq(init.unrecognized_params.length(), 1)
+    }
+    _ => abort("expected INIT chunk")
+  }
 }
 
 ///|

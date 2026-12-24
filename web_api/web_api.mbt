@@ -910,9 +910,9 @@ fn execute_security_drill(attack_mode : String) -> String raise {
     }
     let bad_cookie = flip_bit(valid_cookie, 10)
     let forged_ce = encode_pkt_drill({
-      src_port: c_cfg.local_port,
-      dst_port: s_cfg.local_port,
-      verification_tag: s_cfg.local_vtag,
+      src_port: c_cfg.local_port(),
+      dst_port: s_cfg.local_port(),
+      verification_tag: s_cfg.local_vtag(),
       chunks: [@packet.Chunk::CookieEcho(bad_cookie)],
     })
     let server = @sctp.new_server(s_cfg)
@@ -1019,8 +1019,8 @@ fn execute_security_drill(attack_mode : String) -> String raise {
 
   if attack_mode == "cookie_hijack_established" {
     let attacker_init = encode_pkt_drill({
-      src_port: c_cfg.local_port,
-      dst_port: s_cfg.local_port,
+      src_port: c_cfg.local_port(),
+      dst_port: s_cfg.local_port(),
       verification_tag: 0U,
       chunks: [
         @packet.Chunk::Init({
@@ -1042,9 +1042,9 @@ fn execute_security_drill(attack_mode : String) -> String raise {
       _ => raise DrillFail("expected INIT_ACK chunk")
     }
     let hijack_pkt = encode_pkt_drill({
-      src_port: c_cfg.local_port,
-      dst_port: s_cfg.local_port,
-      verification_tag: s_cfg.local_vtag,
+      src_port: c_cfg.local_port(),
+      dst_port: s_cfg.local_port(),
+      verification_tag: s_cfg.local_vtag(),
       chunks: [@packet.Chunk::CookieEcho(fresh_cookie)],
     })
     // RFC 9260 Section 5.2.4 Table 12: the foreign stateless cookie's Local
@@ -1085,12 +1085,12 @@ fn execute_security_drill(attack_mode : String) -> String raise {
 
   if attack_mode == "future_sack" {
     let future_sack = encode_pkt_drill({
-      src_port: s_cfg.local_port,
-      dst_port: c_cfg.local_port,
-      verification_tag: c_cfg.local_vtag,
+      src_port: s_cfg.local_port(),
+      dst_port: c_cfg.local_port(),
+      verification_tag: c_cfg.local_vtag(),
       chunks: [
         @packet.Chunk::Sack({
-          cum_tsn_ack: c_cfg.initial_tsn + 500U,
+          cum_tsn_ack: c_cfg.initial_tsn() + 500U,
           a_rwnd: 65536U,
           gap_blocks: [],
           dup_tsns: [],
@@ -1119,8 +1119,8 @@ fn execute_security_drill(attack_mode : String) -> String raise {
 
   if attack_mode == "forged_abort" {
     let forged_abort = encode_pkt_drill({
-      src_port: c_cfg.local_port,
-      dst_port: s_cfg.local_port,
+      src_port: c_cfg.local_port(),
+      dst_port: s_cfg.local_port(),
       verification_tag: 0xBAD0F00DU,
       chunks: [
         @packet.Chunk::Abort(false, [{ code: 12U, info: b"spoofed-abort", }]),

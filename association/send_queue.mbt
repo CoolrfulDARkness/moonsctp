@@ -43,6 +43,9 @@ priv struct FlushBatch {
   dests : Array[Bytes]
   retx : Array[Bool]
   t3_rearm : Array[Bool]
+  // Number of PR-SCTP-abandoned chunks newly covered by the FORWARD_TSN
+  // emitted in this batch (delta for ForwardTsnEvent.abandoned_chunks).
+  forward_tsn_abandoned : Int32
 }
 
 ///|
@@ -91,6 +94,10 @@ priv struct SendQueue {
   mut pending_abandoned : Array[(Bytes, Int32)]
   // Total DATA chunks abandoned by PR-SCTP (observability counter).
   mut abandoned_chunks : Int32
+  // Last abandoned_chunks value reported to the observability event stream.
+  mut reported_abandoned : Int32
+  // Highest cumulative TSN covered by a previously emitted FORWARD_TSN.
+  mut last_ft_cum_tsn : UInt32?
 }
 
 ///|
@@ -154,6 +161,8 @@ fn SendQueue::new(
     am_dcs: DEFAULT_AM_DCS,
     pending_abandoned: [],
     abandoned_chunks: 0,
+    reported_abandoned: 0,
+    last_ft_cum_tsn: None,
   }
 }
 
@@ -336,13 +345,25 @@ fn SendQueue::recompute_advanced_ack_point(self : SendQueue) -> Unit {
 }
 
 ///|
-fn SendQueue::build_forward_tsn(self : SendQueue) -> @packet.ForwardTsnChunk? {
+fn SendQueue::build_forward_tsn(
+  self : SendQueue,
+) -> (@packet.ForwardTsnChunk, Int32)? {
   if !@packet.tsn_gt(self.advanced_peer_ack_point, self.peer_cum_tsn_ack) {
     return None
   }
   let streams : Array[@packet.ForwardTsnStream] = []
+  let mut newly_abandoned = 0
   for i = 0; i < self.queue.length(); i = i + 1 {
     let c = self.queue[i]
+    if c.abandoned && @packet.tsn_le(c.chunk.tsn, self.advanced_peer_ack_point) {
+      let already_reported = match self.last_ft_cum_tsn {
+        Some(prev) => @packet.tsn_le(c.chunk.tsn, prev)
+        None => false
+      }
+      if !already_reported {
+        newly_abandoned = newly_abandoned + 1
+      }
+    }
     if c.abandoned &&
       !c.chunk.unordered &&
       @packet.tsn_le(c.chunk.tsn, self.advanced_peer_ack_point) {
@@ -367,7 +388,10 @@ fn SendQueue::build_forward_tsn(self : SendQueue) -> @packet.ForwardTsnChunk? {
       }
     }
   }
-  Some({ new_cum_tsn: self.advanced_peer_ack_point, streams, })
+  self.last_ft_cum_tsn = Some(self.advanced_peer_ack_point)
+  Some(
+    ({ new_cum_tsn: self.advanced_peer_ack_point, streams, }, newly_abandoned),
+  )
 }
 
 ///|
@@ -880,17 +904,19 @@ fn SendQueue::collect_outbound_ex(
   let mut retransmitted = 0
   let mut data_sent = 0
   let mut window_limited = false
+  let mut ft_abandoned = 0
   let in_fast_recovery = self.fast_recovery_exit is Some(_)
 
   self.check_timed_abandonments(now_ms)
 
   if self.forward_tsn_dirty {
     match self.build_forward_tsn() {
-      Some(ft) => {
+      Some((ft, newly_abandoned)) => {
         chunks.push(@packet.Chunk::ForwardTsn(ft))
         dests.push(dest)
         retx.push(false)
         t3_rearm.push(false)
+        ft_abandoned = newly_abandoned
         self.forward_tsn_dirty = false
         if !routed && self.t3_deadline_ms is None {
           self.t3_deadline_ms = Some(now_ms + self.rto_ms)
@@ -1070,7 +1096,15 @@ fn SendQueue::collect_outbound_ex(
     self.t3_deadline_ms = Some(now_ms + self.rto_ms)
   }
 
-  { chunks, retransmitted, window_limited, dests, retx, t3_rearm, }
+  {
+    chunks,
+    retransmitted,
+    window_limited,
+    dests,
+    retx,
+    t3_rearm,
+    forward_tsn_abandoned: ft_abandoned,
+  }
 }
 
 ///|

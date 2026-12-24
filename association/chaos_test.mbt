@@ -654,7 +654,7 @@ test "chaos 6: COOKIE_ACK loss -> T1-cookie COOKIE_ECHO retransmit -> server re-
     @packet.Chunk::CookieAck => ()
     _ => abort("expected COOKIE_ACK chunk")
   }
-  assert_eq(ack_pkt.verification_tag, c_cfg.local_vtag)
+  assert_eq(ack_pkt.verification_tag, c_cfg.local_vtag())
 
   // Client completes the handshake with the re-answered COOKIE_ACK
   let client_evs = client.handle_packet(ack_again[0][:], 1020UL)
@@ -728,10 +728,10 @@ test "chaos 7: expired-but-tag-matching COOKIE_ECHO retransmission accepted per 
   // lifespan is exceeded (client retransmitting after extreme T1-cookie
   // backoff).
   let stale_payload : @cookie.CookiePayload = {
-    local_vtag: s_cfg.local_vtag,
-    peer_vtag: c_cfg.local_vtag,
-    local_tsn: s_cfg.initial_tsn,
-    peer_tsn: c_cfg.initial_tsn,
+    local_vtag: s_cfg.local_vtag(),
+    peer_vtag: c_cfg.local_vtag(),
+    local_tsn: s_cfg.initial_tsn(),
+    peer_tsn: c_cfg.initial_tsn(),
     out_streams: 4U,
     in_streams: 4U,
     peer_arwnd: 65536U,
@@ -740,14 +740,14 @@ test "chaos 7: expired-but-tag-matching COOKIE_ECHO retransmission accepted per 
     local_tie_tag: 0U,
     peer_tie_tag: 0U,
   }
-  let stale_cookie = @cookie.seal_cookie(s_cfg.cookie_secret, stale_payload)
+  let stale_cookie = @cookie.seal_cookie(secret, stale_payload)
   let stale_echo = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieEcho(stale_cookie)],
   })
-  let now = 100UL + s_cfg.cookie_lifetime_ms + 5000UL
+  let now = 100UL + s_cfg.cookie_lifetime_ms() + 5000UL
   let evs = server.handle_packet(stale_echo[:], now)
   assert_eq(evs.length(), 0)
   assert_eq(server.state(), @association.AssocState::Established)
@@ -803,10 +803,10 @@ test "chaos 8: COOKIE_ECHO retransmission during ShutdownPending keeps state; la
 
   // A stale/duplicated COOKIE_ECHO of the same association arrives
   let again_payload : @cookie.CookiePayload = {
-    local_vtag: s_cfg.local_vtag,
-    peer_vtag: c_cfg.local_vtag,
-    local_tsn: s_cfg.initial_tsn,
-    peer_tsn: c_cfg.initial_tsn,
+    local_vtag: s_cfg.local_vtag(),
+    peer_vtag: c_cfg.local_vtag(),
+    local_tsn: s_cfg.initial_tsn(),
+    peer_tsn: c_cfg.initial_tsn(),
     out_streams: 4U,
     in_streams: 4U,
     peer_arwnd: 65536U,
@@ -815,11 +815,11 @@ test "chaos 8: COOKIE_ECHO retransmission during ShutdownPending keeps state; la
     local_tie_tag: 0U,
     peer_tie_tag: 0U,
   }
-  let again_cookie = @cookie.seal_cookie(s_cfg.cookie_secret, again_payload)
+  let again_cookie = @cookie.seal_cookie(secret, again_payload)
   let again_echo = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieEcho(again_cookie)],
   })
   let retx_evs = server.handle_packet(again_echo[:], 120UL)
@@ -914,11 +914,7 @@ test "chaos 9: peer crash + fresh incarnation restarts the association with Even
   assert_eq(server.stats().cwnd, 5580)
 
   // A crashes and returns with a NEW tag (0x44556677) and NEW Initial TSN.
-  let c2_cfg : @association.Config = {
-    ..c_cfg,
-    local_vtag: 0x44556677U,
-    initial_tsn: 5000U,
-  }
+  let c2_cfg = c_cfg.with_identity(local_vtag=0x44556677U, initial_tsn=5000U)
   let client2 = @association.Association::new_client(c2_cfg)
   let init2 = client2.connect(200UL)
   // §5.2.2: the TCB-holding server answers with a NEW Initiate Tag and
@@ -933,7 +929,7 @@ test "chaos 9: peer crash + fresh incarnation restarts the association with Even
   }
   match ia2.chunks[0] {
     @packet.Chunk::InitAck(ack) => {
-      assert_true(ack.initiate_tag != s_cfg.local_vtag)
+      assert_true(ack.initiate_tag != s_cfg.local_vtag())
       assert_true(ack.initiate_tag != 0U)
     }
     _ => abort("expected INIT_ACK")
@@ -967,9 +963,9 @@ test "chaos 9: peer crash + fresh incarnation restarts the association with Even
   // The old incarnation's in-flight DATA (VTag = the retired local tag) is
   // silently discarded after the tag changed.
   let ghost = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Data({
         tsn: 1000U,
@@ -1068,7 +1064,8 @@ test "chaos 10: simultaneous connect (Item B collision) converges into one assoc
     _ => abort("decode z INIT_ACK failed")
   }
   match z_ia_pkt.chunks[0] {
-    @packet.Chunk::InitAck(ack) => assert_eq(ack.initiate_tag, z_cfg.local_vtag)
+    @packet.Chunk::InitAck(ack) =>
+      assert_eq(ack.initiate_tag, z_cfg.local_vtag())
     _ => abort("expected INIT_ACK")
   }
 
@@ -1137,12 +1134,9 @@ test "chaos 10: simultaneous connect (Item B collision) converges into one assoc
 /// T1-init timeouts with no peer response terminate the handshake attempt
 /// with an Aborted event and CLOSED state.
 test "chaos 11: eight consecutive T1-init timeouts terminate the association" {
-  let c_cfg : @association.Config = {
-    ..@association.Config::default_client(5000U, 5001U, 0x11223344U, 1000U),
-    rto_initial_ms: 10UL,
-    rto_min_ms: 10UL,
-    rto_max_ms: 1280UL,
-  }
+  let c_cfg = @association.Config::default_client(
+    5000U, 5001U, 0x11223344U, 1000U,
+  ).with_rto(rto_initial_ms=10UL, rto_min_ms=10UL, rto_max_ms=1280UL)
   let client = @association.Association::new_client(c_cfg)
   let _ = client.connect(0UL)
   assert_eq(client.state(), @association.AssocState::CookieWait)
@@ -1192,12 +1186,11 @@ test "chaos 12: ten consecutive T3 timeouts close; one SACK resets the counter" 
     num_inbound_streams=4U,
   )
   // Scenario A: 10 consecutive T3 timeouts -> association closes.
-  let c_cfg_a : @association.Config = {
-    ..base_c_cfg,
-    rto_initial_ms: 20UL,
-    rto_min_ms: 20UL,
-    rto_max_ms: 10240UL,
-  }
+  let c_cfg_a = base_c_cfg.with_rto(
+    rto_initial_ms=20UL,
+    rto_min_ms=20UL,
+    rto_max_ms=10240UL,
+  )
   let (client_a, _, _, _) = handshake_with(c_cfg_a, s_cfg)
   client_a.send(b"blackhole", @association.SendOptions::reliable(0U), 100UL)
   let _ = client_a.poll_outbound()
@@ -1220,12 +1213,11 @@ test "chaos 12: ten consecutive T3 timeouts close; one SACK resets the counter" 
   assert_eq(client_a.state(), @association.AssocState::Closed)
 
   // Scenario B: one SACK after five timeouts clears the counter.
-  let c_cfg_b : @association.Config = {
-    ..base_c_cfg,
-    rto_initial_ms: 20UL,
-    rto_min_ms: 20UL,
-    rto_max_ms: 10240UL,
-  }
+  let c_cfg_b = base_c_cfg.with_rto(
+    rto_initial_ms=20UL,
+    rto_min_ms=20UL,
+    rto_max_ms=10240UL,
+  )
   let (client_b, server_b, c_cfg_b, s_cfg_b) = handshake_with(c_cfg_b, s_cfg)
   // Acknowledge the first message at the same clock tick as the send so the
   // RTT sample is zero and RTO stays at RTO.Initial (20ms) — the T3 deadline
@@ -1248,9 +1240,9 @@ test "chaos 12: ten consecutive T3 timeouts close; one SACK resets the counter" 
   // A single SACK from the peer clears the consecutive-timeout counter
   // (RFC 9260 §9.2: reception of any packet clears the retransmission count).
   let reset_sack = encode_raw({
-    src_port: s_cfg_b.local_port,
-    dst_port: c_cfg_b.local_port,
-    verification_tag: c_cfg_b.local_vtag,
+    src_port: s_cfg_b.local_port(),
+    dst_port: c_cfg_b.local_port(),
+    verification_tag: c_cfg_b.local_vtag(),
     chunks: [
       @packet.Chunk::Sack({
         cum_tsn_ack: 3001U,
@@ -1329,33 +1321,23 @@ fn handshake_with(
 /// association with an ABORT chunk and an Aborted event.
 test "chaos 13: T5-shutdown-guard (5 x RTO.Max) aborts a stalled shutdown" {
   let secret = b"moonsctp-test-secret-key-32bytes!"
-  let c_cfg : @association.Config = {
-    ..@association.Config::default_client(
-      5000U,
-      5001U,
-      0x11223344U,
-      3000U,
-      num_outbound_streams=4U,
-      num_inbound_streams=4U,
-    ),
-    rto_initial_ms: 20UL,
-    rto_min_ms: 20UL,
-    rto_max_ms: 100UL,
-  }
-  let s_cfg : @association.Config = {
-    ..@association.Config::default_server(
-      5001U,
-      5000U,
-      0xAABBCCDDU,
-      4000U,
-      secret,
-      num_outbound_streams=4U,
-      num_inbound_streams=4U,
-    ),
-    rto_initial_ms: 20UL,
-    rto_min_ms: 20UL,
-    rto_max_ms: 100UL,
-  }
+  let c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    3000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  ).with_rto(rto_initial_ms=20UL, rto_min_ms=20UL, rto_max_ms=100UL)
+  let s_cfg = @association.Config::default_server(
+    5001U,
+    5000U,
+    0xAABBCCDDU,
+    4000U,
+    secret,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  ).with_rto(rto_initial_ms=20UL, rto_min_ms=20UL, rto_max_ms=100UL)
   let (client, server, _, _) = handshake_with(c_cfg, s_cfg)
   // Server's data is delivered and acked so the shutdown can drain.
   server.send(b"drain-me", @association.SendOptions::reliable(0U), 100UL)
@@ -1405,19 +1387,14 @@ test "chaos 13: T5-shutdown-guard (5 x RTO.Max) aborts a stalled shutdown" {
 /// reopens, throughput resumes immediately.
 test "chaos 14: zero-window probes back off exponentially and throughput resumes on reopen" {
   let secret = b"moonsctp-test-secret-key-32bytes!"
-  let c_cfg : @association.Config = {
-    ..@association.Config::default_client(
-      5000U,
-      5001U,
-      0x11223344U,
-      3000U,
-      num_outbound_streams=4U,
-      num_inbound_streams=4U,
-    ),
-    rto_initial_ms: 20UL,
-    rto_min_ms: 20UL,
-    rto_max_ms: 200UL,
-  }
+  let c_cfg = @association.Config::default_client(
+    5000U,
+    5001U,
+    0x11223344U,
+    3000U,
+    num_outbound_streams=4U,
+    num_inbound_streams=4U,
+  ).with_rto(rto_initial_ms=20UL, rto_min_ms=20UL, rto_max_ms=200UL)
   let s_cfg = @association.Config::default_server(
     5001U,
     5000U,
@@ -1445,9 +1422,9 @@ test "chaos 14: zero-window probes back off exponentially and throughput resumes
   }
   // The peer advertises a zero window (hand-crafted SACK).
   let zero_window_sack = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg2.local_port,
-    verification_tag: c_cfg2.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg2.local_port(),
+    verification_tag: c_cfg2.local_vtag(),
     chunks: [
       @packet.Chunk::Sack({
         cum_tsn_ack: 3002U,
@@ -1492,9 +1469,9 @@ test "chaos 14: zero-window probes back off exponentially and throughput resumes
   assert_eq(client.stats().retransmissions, 0)
   // The window reopens: all probes are acknowledged, throughput resumes.
   let reopen_sack = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg2.local_port,
-    verification_tag: c_cfg2.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg2.local_port(),
+    verification_tag: c_cfg2.local_vtag(),
     chunks: [
       @packet.Chunk::Sack({
         cum_tsn_ack: 3006U,
@@ -1556,9 +1533,9 @@ test "chaos 15: Stale Cookie ERROR while COOKIE-ECHOED silently discarded, hands
   // ERROR(Stale Cookie) arrives at the COOKIE-ECHOED client.
   assert_eq(client.state(), @association.AssocState::CookieEchoed)
   let stale_error = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
-    verification_tag: c_cfg.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
+    verification_tag: c_cfg.local_vtag(),
     chunks: [@packet.Chunk::Error([{ code: 3U, info: b"\x00\x00\x00\x00", }])],
   })
   let err_evs = client.handle_packet(stale_error[:], 20UL)

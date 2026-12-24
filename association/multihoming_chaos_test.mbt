@@ -302,14 +302,13 @@ test "chaos 18: §5.2.4 restart on a dual-address association - old fragments di
 
   // A crashes and returns with a NEW tag (0x44556677) and NEW Initial TSN
   // (5000) while keeping both transport addresses.
-  let c2_cfg : @association.Config = {
-    ..@association.Config::default_client(5000U, 5001U, 0x44556677U, 5000U),
-    local_addresses: [mh_addr(10, 0, 0, 1), mh_addr(10, 0, 0, 2)],
-    hb_interval_ms: 60000UL,
-    rto_initial_ms: 50UL,
-    rto_min_ms: 50UL,
-    max_payload_size: 1200,
-  }
+  let c2_cfg = @association.Config::default_client(
+      5000U, 5001U, 0x44556677U, 5000U,
+    )
+    .with_local_addresses([mh_addr(10, 0, 0, 1), mh_addr(10, 0, 0, 2)])
+    .with_hb_interval_ms(60000UL)
+    .with_rto(rto_initial_ms=50UL, rto_min_ms=50UL)
+    .with_max_payload_size(1200)
   let client2 = @association.Association::new_client(c2_cfg)
   let init2 = client2.connect(200UL)
   assert_eq(init2.length(), 1)
@@ -504,12 +503,9 @@ test "chaos 19: §8.4 OOTB matrix under a dual-address config (vtag/T-bit/chunk-
   // responder must be able to seal cookies), so both configs carry a cookie
   // secret.
   let secret = b"ootb-mh-cookie-secret-32-bytes!!"
-  let mh_cfg : @association.Config = {
-    ..@association.Config::default_server(
-      7001U, 7000U, 0x0A0B0C0DU, 100U, secret,
-    ),
-    local_addresses: [mh_addr(10, 9, 9, 1), mh_addr(10, 9, 9, 2)],
-  }
+  let mh_cfg = @association.Config::default_server(
+    7001U, 7000U, 0x0A0B0C0DU, 100U, secret,
+  ).with_local_addresses([mh_addr(10, 9, 9, 1), mh_addr(10, 9, 9, 2)])
   let sp_cfg = @association.Config::default_server(
     7001U, 7000U, 0x0A0B0C0DU, 100U, secret,
   )
@@ -784,14 +780,12 @@ test "chaos 20: dual-address simultaneous connect converges via Item B + Action 
   let a2 = mh_addr(10, 1, 0, 2)
   let z1 = mh_addr(10, 2, 0, 1)
   let z2 = mh_addr(10, 2, 0, 2)
-  let a_cfg : @association.Config = {
-    ..@association.Config::default_client(6000U, 6001U, 0xAAAA0001U, 3000U),
-    local_addresses: [a1, a2],
-  }
-  let z_cfg : @association.Config = {
-    ..@association.Config::default_client(6001U, 6000U, 0xBBBB0002U, 4000U),
-    local_addresses: [z1, z2],
-  }
+  let a_cfg = @association.Config::default_client(
+    6000U, 6001U, 0xAAAA0001U, 3000U,
+  ).with_local_addresses([a1, a2])
+  let z_cfg = @association.Config::default_client(
+    6001U, 6000U, 0xBBBB0002U, 4000U,
+  ).with_local_addresses([z1, z2])
   let a = @association.Association::new_client(a_cfg)
   let z = @association.Association::new_client(z_cfg)
   let a_init = a.connect(0UL)

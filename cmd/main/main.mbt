@@ -390,9 +390,9 @@ fn run_demo() -> Unit raise {
   // 5b. Single-bit tampered HMAC Cookie
   let bad_cookie = flip_bit(cookie_wire, 12)
   let bad_ce = @sctp.encode_packet({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [@packet.Chunk::CookieEcho(bad_cookie)],
   })
   let fresh_srv = @sctp.new_server(s_cfg)
@@ -405,8 +405,8 @@ fn run_demo() -> Unit raise {
   }
   // 5c. Forged ABORT with wrong Verification Tag silently ignored
   let forged_abort = @sctp.encode_packet({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0xBAD0BEEFU,
     chunks: [@packet.Chunk::Abort(false, [{ code: 12U, info: b"spoof", }])],
   })

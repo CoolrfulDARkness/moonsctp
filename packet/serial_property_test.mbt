@@ -43,6 +43,37 @@ test "RFC 1982 TSN boundary model around 0, 2^31 and wraparound" {
 }
 
 ///|
+/// Independent RFC 1982 reference model using 64-bit modular differences.
+fn ref_tsn_lt(a : UInt32, b : UInt32) -> Bool {
+  if a == b {
+    return false
+  }
+  let d = (b.to_int64() - a.to_int64()) & 0xFFFFFFFFL
+  d > 0L && d < 0x80000000L
+}
+
+///|
+fn ref_tsn_diff(a : UInt32, b : UInt32) -> Int32 {
+  let d = (a.to_int64() - b.to_int64()) & 0xFFFFFFFFL
+  if d >= 0x80000000L {
+    (d - 0x100000000L).to_int()
+  } else {
+    d.to_int()
+  }
+}
+
+///|
+fn ref_ssn_lt(a : UInt32, b : UInt32) -> Bool {
+  let a16 = a.to_int64() & 0xFFFFL
+  let b16 = b.to_int64() & 0xFFFFL
+  if a16 == b16 {
+    return false
+  }
+  let d = (b16 - a16) & 0xFFFFL
+  d > 0L && d < 0x8000L
+}
+
+///|
 test "RFC 1982 TSN properties over deterministic random pairs" {
   let mut seed = 0x13579BDFU
   for round = 0; round < 20000; round = round + 1 {
@@ -50,11 +81,13 @@ test "RFC 1982 TSN properties over deterministic random pairs" {
     let a = seed
     seed = serial_next_u32(seed)
     let b = seed
+    // Independent 64-bit reference model for the primitive operators.
+    assert_eq(@packet.tsn_lt(a, b), ref_tsn_lt(a, b))
+    assert_eq(@packet.tsn_diff(a, b), ref_tsn_diff(a, b))
     // Derived boolean operators are consistent with strict tsn_lt.
     assert_eq(@packet.tsn_le(a, b), a == b || @packet.tsn_lt(a, b))
     assert_eq(@packet.tsn_gt(a, b), @packet.tsn_lt(b, a))
     assert_eq(@packet.tsn_ge(a, b), a == b || @packet.tsn_lt(b, a))
-    assert_eq(@packet.tsn_diff(a, b), (a - b).reinterpret_as_int())
     // Antisymmetry holds except for the undefined 2^31 separation.
     let delta = b - a
     if a != b && delta != 0x80000000U {
@@ -130,6 +163,7 @@ test "RFC 1982 16-bit SSN wraparound and high-bit masking" {
     let b = seed
     let a16 = a & 0xFFFFU
     let b16 = b & 0xFFFFU
+    assert_eq(@packet.ssn_lt(a, b), ref_ssn_lt(a, b))
     assert_eq(@packet.ssn_le(a, b), a16 == b16 || @packet.ssn_lt(a, b))
     let delta = (b16 - a16) & 0xFFFFU
     if a16 != b16 && delta != 0x8000U {

@@ -69,7 +69,9 @@ priv struct RecvTracker {
   mut reassembly_completed : Int32
   mut reassembly_max_latency_ms : UInt64
   mut reassembly_total_latency_ms : UInt64
+  mut reassembly_latency_samples : Int32
   mut pending_observations : Array[DeliveryObservation]
+  mut obs_enabled : Bool
 }
 
 ///|
@@ -78,6 +80,7 @@ fn RecvTracker::new(
   num_in_streams : UInt32,
   max_message_size : Int32,
   base_arwnd : UInt32,
+  obs_enabled~ : Bool = false,
 ) -> RecvTracker {
   let count = num_in_streams.reinterpret_as_int()
   let streams : Array[StreamRecvState] = Array(capacity=count)
@@ -108,7 +111,9 @@ fn RecvTracker::new(
     reassembly_completed: 0,
     reassembly_max_latency_ms: 0UL,
     reassembly_total_latency_ms: 0UL,
+    reassembly_latency_samples: 0,
     pending_observations: [],
+    obs_enabled,
   }
 }
 
@@ -132,19 +137,26 @@ fn RecvTracker::note_delivery(
   latency_ms : UInt64,
 ) -> Unit {
   self.reassembly_completed = self.reassembly_completed + 1
-  if latency_ms > self.reassembly_max_latency_ms {
-    self.reassembly_max_latency_ms = latency_ms
+  // Only multi-fragment messages carry meaningful reassembly latency;
+  // single-fragment deliveries would otherwise dilute the average.
+  if fragments > 1 {
+    if latency_ms > self.reassembly_max_latency_ms {
+      self.reassembly_max_latency_ms = latency_ms
+    }
+    self.reassembly_total_latency_ms = self.reassembly_total_latency_ms +
+      latency_ms
+    self.reassembly_latency_samples = self.reassembly_latency_samples + 1
   }
-  self.reassembly_total_latency_ms = self.reassembly_total_latency_ms +
-    latency_ms
-  self.pending_observations.push({
-    stream_id,
-    ppid,
-    unordered,
-    fragments,
-    bytes,
-    latency_ms,
-  })
+  if self.obs_enabled {
+    self.pending_observations.push({
+      stream_id,
+      ppid,
+      unordered,
+      fragments,
+      bytes,
+      latency_ms,
+    })
+  }
 }
 
 ///|

@@ -245,15 +245,15 @@ jobs:
             echo "::warning::MoonBit toolchain differs from the recorded $recorded. This build used a different compiler; if the upgrade is intentional, update README.md and this step."
           fi
       # examples/udp_tunnel is an independent moon.mod (RFC 6951 SCTP-over-UDP,
-      # native only), so the root `moon test` above never covers it. The example
-      # consumes the published moonsctp package, exactly as an external user would.
+      # native only), so the root `moon test` above never covers it. Its
+      # moon.work includes the repository root, so the example compiles against
+      # the local v0.7.0 sources instead of a previously published package.
       - name: Check and test the native UDP tunnel example
         shell: bash
         working-directory: examples/udp_tunnel
         run: |
-          moon update
-          moon check --target native -d
-          moon test --target native -d
+          moon check --target native -d .
+          moon test --target native -d .
 
   pion-sctp-interop:
     name: Go pion/sctp Live Wire Interop (Linux)

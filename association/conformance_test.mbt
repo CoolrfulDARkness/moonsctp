@@ -51,14 +51,13 @@ fn t12_establish() -> (
 
 ///|
 fn t12_seal(
-  s_cfg : @association.Config,
   local_vtag : UInt32,
   peer_vtag : UInt32,
   tie_local : UInt32,
   tie_peer : UInt32,
   created_ms : UInt64,
 ) -> Bytes {
-  @cookie.seal_cookie(s_cfg.cookie_secret, {
+  @cookie.seal_cookie(b"moonsctp-t12-secret-key-32bytes!!", {
     local_vtag,
     peer_vtag,
     local_tsn: 4321U,
@@ -89,8 +88,8 @@ priv enum T12Expect {
 /// the cookie age (fresh vs. expired).
 test "t12 01: Table 12 combination rows dispatch per RFC 9260 5.2.4" {
   let (c_cfg0, s_cfg0) = t12_configs()
-  let s_tag = s_cfg0.local_vtag
-  let c_tag = c_cfg0.local_vtag
+  let s_tag = s_cfg0.local_vtag()
+  let c_tag = c_cfg0.local_vtag()
   let fresh = 100UL
   let expired_created = 1UL
   let rows : Array[(String, UInt32, UInt32, UInt32, UInt32, UInt64, T12Expect)] = [
@@ -152,15 +151,15 @@ test "t12 01: Table 12 combination rows dispatch per RFC 9260 5.2.4" {
   for row in rows {
     let (name, local_tag, peer_tag, tie_l, tie_p, created, expect) = row
     let (client, server, c_cfg, s_cfg) = t12_establish()
-    let cookie = t12_seal(s_cfg, local_tag, peer_tag, tie_l, tie_p, created)
+    let cookie = t12_seal(local_tag, peer_tag, tie_l, tie_p, created)
     let echo = encode_raw({
-      src_port: c_cfg.local_port,
-      dst_port: s_cfg.local_port,
-      verification_tag: s_cfg.local_vtag,
+      src_port: c_cfg.local_port(),
+      dst_port: s_cfg.local_port(),
+      verification_tag: s_cfg.local_vtag(),
       chunks: [@packet.Chunk::CookieEcho(cookie)],
     })
     let now = if created == expired_created {
-      100UL + s_cfg.cookie_lifetime_ms + 5000UL
+      100UL + s_cfg.cookie_lifetime_ms() + 5000UL
     } else {
       500UL
     }
@@ -276,8 +275,8 @@ test "t12 02: Action A restart rebuilds the TCB with Event::Restart and reset co
   // The peer crashes and comes back with a NEW tag and NEW Initial TSN.
   let new_peer_tag = 0x4C0FFEE1U
   let restart_init = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
@@ -304,7 +303,7 @@ test "t12 02: Action A restart rebuilds the TCB with Event::Restart and reset co
   }
   let (restart_cookie, new_local_tag) = match ia.chunks[0] {
     @packet.Chunk::InitAck(ack) => {
-      assert_true(ack.initiate_tag != s_cfg.local_vtag)
+      assert_true(ack.initiate_tag != s_cfg.local_vtag())
       assert_true(ack.initiate_tag != 0U)
       (ack.state_cookie, ack.initiate_tag)
     }
@@ -314,8 +313,8 @@ test "t12 02: Action A restart rebuilds the TCB with Event::Restart and reset co
 
   // The restarted peer echoes the cookie (packet VTag = the new local tag).
   let restart_echo = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: new_local_tag,
     chunks: [@packet.Chunk::CookieEcho(restart_cookie)],
   })
@@ -341,9 +340,9 @@ test "t12 02: Action A restart rebuilds the TCB with Event::Restart and reset co
   // Old incarnation's in-flight packet (VTag = the retired local tag) is
   // silently discarded because the association's tag changed.
   let old_incarnation = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
-    verification_tag: s_cfg.local_vtag,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::Data({
         tsn: 3000U,
@@ -364,11 +363,9 @@ test "t12 02: Action A restart rebuilds the TCB with Event::Restart and reset co
 
   // The new incarnation's fresh TCB is built with the same parameters the
   // restart cookie carries (same client identity, new tag, new Initial TSN).
-  let new_client_assoc = @association.Association::new_client({
-    ..c_cfg,
-    local_vtag: new_peer_tag,
-    initial_tsn: 9000U,
-  })
+  let new_client_assoc = @association.Association::new_client(
+    c_cfg.with_identity(local_vtag=new_peer_tag, initial_tsn=9000U),
+  )
   // A Closed endpoint must not accept DATA (§8.5.1 B): the restarted peer
   // first completes its own restart handshake. Its INIT carries exactly the
   // identity the §5.2.2 INIT ACK above was minted for (Initiate Tag =
@@ -387,8 +384,8 @@ test "t12 02: Action A restart rebuilds the TCB with Event::Restart and reset co
   assert_eq(new_client_assoc.state(), @association.AssocState::Established)
   // Drive the restarted association with the new incarnation's traffic.
   let data_from_peer = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: new_local_tag,
     chunks: [
       @packet.Chunk::Data({
@@ -432,12 +429,12 @@ test "t12 03: X/M with matching Tie-Tags is unlisted and discarded" {
   // tag: the minted cookie has local = new tag (X), peer = current peer tag
   // (M), and matching Tie-Tags -> row (X/M/M/M) is not in Table 12.
   let dup_init = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
-        initiate_tag: c_cfg.local_vtag,
+        initiate_tag: c_cfg.local_vtag(),
         a_rwnd: 65536U,
         num_outbound_streams: 4U,
         num_inbound_streams: 4U,
@@ -462,8 +459,8 @@ test "t12 03: X/M with matching Tie-Tags is unlisted and discarded" {
     _ => abort("expected INIT_ACK")
   }
   let echo = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: new_tag,
     chunks: [@packet.Chunk::CookieEcho(cookie)],
   })
@@ -538,8 +535,8 @@ test "sd 02: INIT in SHUTDOWN-ACK-SENT discarded, SHUTDOWN ACK retransmitted" {
   // A fresh INIT arrives (e.g. the peer's SHUTDOWN COMPLETE was lost and it
   // re-established): §9.2 says discard the INIT, retransmit SHUTDOWN ACK.
   let init_pkt = encode_raw({
-    src_port: c_cfg.local_port,
-    dst_port: s_cfg.local_port,
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
     verification_tag: 0U,
     chunks: [
       @packet.Chunk::Init({
@@ -576,6 +573,73 @@ test "sd 02: INIT in SHUTDOWN-ACK-SENT discarded, SHUTDOWN ACK retransmitted" {
   let comp_evs = server.handle_packet(comp[0][:], 170UL)
   assert_eq(comp_evs, [@association.Event::Closed])
   assert_eq(server.state(), @association.AssocState::Closed)
+}
+
+///|
+/// RFC 9260 §9.2: in SHUTDOWN-ACK-SENT, chunks bundled before SHUTDOWN COMPLETE
+/// (a delayed SACK or DATA) must be ignored rather than raising, so the
+/// SHUTDOWN COMPLETE in the same packet still closes the association.
+test "sd 03: SACK/DATA bundled with SHUTDOWN COMPLETE in SHUTDOWN-ACK-SENT ignored" {
+  let (client, server, c_cfg, s_cfg) = t12_establish()
+  client.send(b"drain", @association.SendOptions::reliable(0U), 100UL)
+  let data = client.poll_outbound()
+  let _ = server.handle_packet(data[0][:], 110UL)
+  let _ = client.handle_packet(server.poll_outbound()[0][:], 120UL)
+  client.shutdown(130UL)
+  let sd = client.poll_outbound()
+  let _ = server.handle_packet(sd[0][:], 140UL)
+  assert_eq(server.state(), @association.AssocState::ShutdownAckSent)
+  let _ = server.poll_outbound()
+  let sack_and_complete = encode_raw({
+    src_port: c_cfg.local_port(),
+    dst_port: s_cfg.local_port(),
+    verification_tag: s_cfg.local_vtag(),
+    chunks: [
+      @packet.Chunk::Sack({
+        cum_tsn_ack: 3000U,
+        a_rwnd: 65536U,
+        gap_blocks: [],
+        dup_tsns: [],
+      }),
+      @packet.Chunk::ShutdownComplete(false),
+    ],
+  })
+  let evs = server.handle_packet(sack_and_complete[:], 150UL)
+  assert_eq(evs, [@association.Event::Closed])
+  assert_eq(server.state(), @association.AssocState::Closed)
+
+  let (client2, server2, c_cfg2, s_cfg2) = t12_establish()
+  client2.send(b"drain", @association.SendOptions::reliable(0U), 100UL)
+  let data2 = client2.poll_outbound()
+  let _ = server2.handle_packet(data2[0][:], 110UL)
+  let _ = client2.handle_packet(server2.poll_outbound()[0][:], 120UL)
+  client2.shutdown(130UL)
+  let sd2 = client2.poll_outbound()
+  let _ = server2.handle_packet(sd2[0][:], 140UL)
+  assert_eq(server2.state(), @association.AssocState::ShutdownAckSent)
+  let _ = server2.poll_outbound()
+  let data_and_complete = encode_raw({
+    src_port: c_cfg2.local_port(),
+    dst_port: s_cfg2.local_port(),
+    verification_tag: s_cfg2.local_vtag(),
+    chunks: [
+      @packet.Chunk::Data({
+        tsn: 3000U,
+        stream_id: 0U,
+        stream_seq: 0U,
+        ppid: 0U,
+        unordered: false,
+        beginning: true,
+        ending: true,
+        immediate: false,
+        payload: b"late-data",
+      }),
+      @packet.Chunk::ShutdownComplete(false),
+    ],
+  })
+  let evs2 = server2.handle_packet(data_and_complete[:], 150UL)
+  assert_eq(evs2, [@association.Event::Closed])
+  assert_eq(server2.state(), @association.AssocState::Closed)
 }
 
 ///|
@@ -865,9 +929,9 @@ test "a4: unexpected INIT ACK while ESTABLISHED is silently discarded" {
   let (client, server, c_cfg, s_cfg) = t12_establish()
   ignore(s_cfg)
   let stray_ack = encode_raw({
-    src_port: s_cfg.local_port,
-    dst_port: c_cfg.local_port,
-    verification_tag: c_cfg.local_vtag,
+    src_port: s_cfg.local_port(),
+    dst_port: c_cfg.local_port(),
+    verification_tag: c_cfg.local_vtag(),
     chunks: [
       @packet.Chunk::InitAck({
         initiate_tag: 0x9E9E0001U,
