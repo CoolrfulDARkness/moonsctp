@@ -73,6 +73,7 @@ fn Association::flush_send_queue_routed(
         }
       })
       self.retransmissions = self.retransmissions + batch.retransmitted
+      self.record_retransmit(now_ms, batch.retransmitted, "flush")
       let n = batch.chunks.length()
       let mut last_data_idx = -1
       for k = 0; k < n; k = k + 1 {
@@ -82,9 +83,14 @@ fn Association::flush_send_queue_routed(
       }
       for k = 0; k < n; k = k + 1 {
         match batch.chunks[k] {
-          @packet.Chunk::ForwardTsn(_) =>
+          @packet.Chunk::ForwardTsn(ft) =>
             if self.peer_forward_tsn {
               self.forward_tsn_sent = self.forward_tsn_sent + 1
+              self.record_forward_tsn(
+                now_ms,
+                ft.new_cum_tsn,
+                sq.abandoned_chunks,
+              )
               self.encode_and_queue_infallible_to(dest, self.peer_vtag, [
                 batch.chunks[k],
               ])
@@ -179,6 +185,7 @@ fn Association::apply_sack_outcome(
   self : Association,
   sq : SendQueue,
   outcome : SackOutcome,
+  now_ms : UInt64,
 ) -> Unit {
   // Batch the newly-acked bytes per destination path: one SACK drives ONE
   // congestion-window update per path (mirroring the association-level
@@ -203,7 +210,18 @@ fn Association::apply_sack_outcome(
     let (tok, bytes) = batched[i]
     if bytes > 0 {
       match self.find_path_idx(tok) {
-        Some(j) => self.paths[j].on_cwnd_update(bytes, 0)
+        Some(j) => {
+          let p = self.paths[j]
+          let old_cwnd = p.cwnd
+          p.on_cwnd_update(bytes, 0)
+          self.record_cwnd_change(
+            now_ms,
+            old_cwnd,
+            p.cwnd,
+            p.ssthresh,
+            "path_sack",
+          )
+        }
         None => ()
       }
     }
@@ -212,9 +230,17 @@ fn Association::apply_sack_outcome(
     match self.find_path_idx(outcome.fast_rtx_paths[i]) {
       Some(j) => {
         let p = self.paths[j]
+        let old_cwnd = p.cwnd
         p.ssthresh = max_int(p.cwnd / 2, 4 * p.pmdcs)
         p.cwnd = p.ssthresh
         p.partial_bytes_acked = 0
+        self.record_cwnd_change(
+          now_ms,
+          old_cwnd,
+          p.cwnd,
+          p.ssthresh,
+          "path_fast_retransmit",
+        )
       }
       None => ()
     }
@@ -242,8 +268,18 @@ fn Association::handle_path_t3_expiry(
 ) -> Unit {
   let p = self.paths[idx]
   let was = p.state
+  let old_cwnd = p.cwnd
   p.on_t3_timeout(now_ms)
   note_path_transition(p, was, events)
+  self.record_cwnd_change(
+    now_ms,
+    old_cwnd,
+    p.cwnd,
+    p.ssthresh,
+    "path_t3_timeout",
+  )
+  self.record_path_change(now_ms, p.token, was, p.state)
+  self.record_retransmit(now_ms, 1, "path_t3_timeout")
   // §9.2/§16: the consecutive-timeout ledger driving
   // Association.Max.Retrans stays association-wide.
   sq.t3_timeout_count = sq.t3_timeout_count + 1

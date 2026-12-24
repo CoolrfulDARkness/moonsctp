@@ -1,16 +1,24 @@
 ///|
 /// RFC 9260 §6.8 / Appendix A Castagnoli CRC-32C (`0x1EDC6F41`, reflected `0x82F63B78`).
-/// Uses 4-slice lookup tables (1024 entries) for high-throughput Wasm/JS/Native execution.
+/// Uses 16-slice lookup tables (4096 entries) for high-throughput Wasm/JS/Native
+/// execution, with the original 4-slice scalar implementation retained as the
+/// bit-exact reference path.
 
 ///|
 const POLY_REFLECTED : UInt32 = 0x82F63B78U
 
 ///|
+/// Number of slicing tables built at module initialization. Tables 0..3 are the
+/// original 4-slice reference tables; tables 0..15 drive the 16-byte fast path.
+const SLICE_TABLES : Int32 = 16
+
+///|
 fn build_tables() -> FixedArray[FixedArray[UInt32]] {
+  let tables : FixedArray[FixedArray[UInt32]] = FixedArray::make(
+    SLICE_TABLES,
+    FixedArray::make(256, 0U),
+  )
   let t0 = FixedArray::make(256, 0U)
-  let t1 = FixedArray::make(256, 0U)
-  let t2 = FixedArray::make(256, 0U)
-  let t3 = FixedArray::make(256, 0U)
   for i = 0; i < 256; i = i + 1 {
     let mut c = i.reinterpret_as_uint()
     for _b = 0; _b < 8; _b = _b + 1 {
@@ -22,16 +30,17 @@ fn build_tables() -> FixedArray[FixedArray[UInt32]] {
     }
     t0[i] = c
   }
-  for i = 0; i < 256; i = i + 1 {
-    let c0 = t0[i]
-    let c1 = (c0 >> 8) ^ t0[(c0 & 0xFFU).reinterpret_as_int()]
-    let c2 = (c1 >> 8) ^ t0[(c1 & 0xFFU).reinterpret_as_int()]
-    let c3 = (c2 >> 8) ^ t0[(c2 & 0xFFU).reinterpret_as_int()]
-    t1[i] = c1
-    t2[i] = c2
-    t3[i] = c3
+  tables[0] = t0
+  for k = 1; k < SLICE_TABLES; k = k + 1 {
+    let prev = tables[k - 1]
+    let cur = FixedArray::make(256, 0U)
+    for i = 0; i < 256; i = i + 1 {
+      let c = prev[i]
+      cur[i] = (c >> 8) ^ t0[(c & 0xFFU).reinterpret_as_int()]
+    }
+    tables[k] = cur
   }
-  [t0, t1, t2, t3]
+  tables
 }
 
 ///|
@@ -49,12 +58,15 @@ pub fn Crc32c::new() -> Crc32c {
 }
 
 ///|
-pub fn Crc32c::update_view(self : Crc32c, data : BytesView) -> Unit {
+/// Original 4-slice scalar reference update (1024-entry table footprint).
+/// Kept bit-for-bit identical to the v0.6.1 implementation so the accelerated
+/// path can be regression-tested against it.
+fn update_scalar4(state : UInt32, data : BytesView) -> UInt32 {
   let t0 = tables[0]
   let t1 = tables[1]
   let t2 = tables[2]
   let t3 = tables[3]
-  let mut crc = self.state
+  let mut crc = state
   let len = data.length()
   let mut i = 0
   while i + 4 <= len {
@@ -74,7 +86,156 @@ pub fn Crc32c::update_view(self : Crc32c, data : BytesView) -> Unit {
     crc = (crc >> 8) ^ t0[idx]
     i = i + 1
   }
-  self.state = crc
+  crc
+}
+
+///|
+/// 16-way slicing-by-16 update: consumes 16 bytes per iteration with 16
+/// independent table lookups, then falls back to 8/4/1-byte tails using the
+/// same tables. All table indices are derived from bytes already bounds-checked
+/// by the loop guards, so no unsafe access is required.
+fn update_slice16(state : UInt32, data : BytesView) -> UInt32 {
+  let t0 = tables[0]
+  let t1 = tables[1]
+  let t2 = tables[2]
+  let t3 = tables[3]
+  let t4 = tables[4]
+  let t5 = tables[5]
+  let t6 = tables[6]
+  let t7 = tables[7]
+  let t8 = tables[8]
+  let t9 = tables[9]
+  let t10 = tables[10]
+  let t11 = tables[11]
+  let t12 = tables[12]
+  let t13 = tables[13]
+  let t14 = tables[14]
+  let t15 = tables[15]
+  let mut crc = state
+  let len = data.length()
+  let mut i = 0
+  while i + 16 <= len {
+    let c0 = ((crc & 0xFFU) ^ data[i].to_uint()).reinterpret_as_int()
+    let c1 = (((crc >> 8) & 0xFFU) ^ data[i + 1].to_uint()).reinterpret_as_int()
+    let c2 = (((crc >> 16) & 0xFFU) ^ data[i + 2].to_uint()).reinterpret_as_int()
+    let c3 = (((crc >> 24) & 0xFFU) ^ data[i + 3].to_uint()).reinterpret_as_int()
+    crc = t15[c0] ^
+      t14[c1] ^
+      t13[c2] ^
+      t12[c3] ^
+      t11[data[i + 4].to_uint().reinterpret_as_int()] ^
+      t10[data[i + 5].to_uint().reinterpret_as_int()] ^
+      t9[data[i + 6].to_uint().reinterpret_as_int()] ^
+      t8[data[i + 7].to_uint().reinterpret_as_int()] ^
+      t7[data[i + 8].to_uint().reinterpret_as_int()] ^
+      t6[data[i + 9].to_uint().reinterpret_as_int()] ^
+      t5[data[i + 10].to_uint().reinterpret_as_int()] ^
+      t4[data[i + 11].to_uint().reinterpret_as_int()] ^
+      t3[data[i + 12].to_uint().reinterpret_as_int()] ^
+      t2[data[i + 13].to_uint().reinterpret_as_int()] ^
+      t1[data[i + 14].to_uint().reinterpret_as_int()] ^
+      t0[data[i + 15].to_uint().reinterpret_as_int()]
+    i = i + 16
+  }
+  if i + 8 <= len {
+    let c0 = ((crc & 0xFFU) ^ data[i].to_uint()).reinterpret_as_int()
+    let c1 = (((crc >> 8) & 0xFFU) ^ data[i + 1].to_uint()).reinterpret_as_int()
+    let c2 = (((crc >> 16) & 0xFFU) ^ data[i + 2].to_uint()).reinterpret_as_int()
+    let c3 = (((crc >> 24) & 0xFFU) ^ data[i + 3].to_uint()).reinterpret_as_int()
+    crc = t7[c0] ^
+      t6[c1] ^
+      t5[c2] ^
+      t4[c3] ^
+      t3[data[i + 4].to_uint().reinterpret_as_int()] ^
+      t2[data[i + 5].to_uint().reinterpret_as_int()] ^
+      t1[data[i + 6].to_uint().reinterpret_as_int()] ^
+      t0[data[i + 7].to_uint().reinterpret_as_int()]
+    i = i + 8
+  }
+  if i + 4 <= len {
+    let c0 = ((crc & 0xFFU) ^ data[i].to_uint()).reinterpret_as_int()
+    let c1 = (((crc >> 8) & 0xFFU) ^ data[i + 1].to_uint()).reinterpret_as_int()
+    let c2 = (((crc >> 16) & 0xFFU) ^ data[i + 2].to_uint()).reinterpret_as_int()
+    let c3 = (((crc >> 24) & 0xFFU) ^ data[i + 3].to_uint()).reinterpret_as_int()
+    crc = t3[c0] ^ t2[c1] ^ t1[c2] ^ t0[c3]
+    i = i + 4
+  }
+  while i < len {
+    let idx = ((crc ^ data[i].to_uint()) & 0xFFU).reinterpret_as_int()
+    crc = (crc >> 8) ^ t0[idx]
+    i = i + 1
+  }
+  crc
+}
+
+///|
+/// 8-way slicing-by-8 update (kept as an alternative fast path for
+/// benchmarking against the 16-way variant).
+fn update_slice8(state : UInt32, data : BytesView) -> UInt32 {
+  let t0 = tables[0]
+  let t1 = tables[1]
+  let t2 = tables[2]
+  let t3 = tables[3]
+  let t4 = tables[4]
+  let t5 = tables[5]
+  let t6 = tables[6]
+  let t7 = tables[7]
+  let mut crc = state
+  let len = data.length()
+  let mut i = 0
+  while i + 8 <= len {
+    let c0 = ((crc & 0xFFU) ^ data[i].to_uint()).reinterpret_as_int()
+    let c1 = (((crc >> 8) & 0xFFU) ^ data[i + 1].to_uint()).reinterpret_as_int()
+    let c2 = (((crc >> 16) & 0xFFU) ^ data[i + 2].to_uint()).reinterpret_as_int()
+    let c3 = (((crc >> 24) & 0xFFU) ^ data[i + 3].to_uint()).reinterpret_as_int()
+    crc = t7[c0] ^
+      t6[c1] ^
+      t5[c2] ^
+      t4[c3] ^
+      t3[data[i + 4].to_uint().reinterpret_as_int()] ^
+      t2[data[i + 5].to_uint().reinterpret_as_int()] ^
+      t1[data[i + 6].to_uint().reinterpret_as_int()] ^
+      t0[data[i + 7].to_uint().reinterpret_as_int()]
+    i = i + 8
+  }
+  if i + 4 <= len {
+    let c0 = ((crc & 0xFFU) ^ data[i].to_uint()).reinterpret_as_int()
+    let c1 = (((crc >> 8) & 0xFFU) ^ data[i + 1].to_uint()).reinterpret_as_int()
+    let c2 = (((crc >> 16) & 0xFFU) ^ data[i + 2].to_uint()).reinterpret_as_int()
+    let c3 = (((crc >> 24) & 0xFFU) ^ data[i + 3].to_uint()).reinterpret_as_int()
+    crc = t3[c0] ^ t2[c1] ^ t1[c2] ^ t0[c3]
+    i = i + 4
+  }
+  while i < len {
+    let idx = ((crc ^ data[i].to_uint()) & 0xFFU).reinterpret_as_int()
+    crc = (crc >> 8) ^ t0[idx]
+    i = i + 1
+  }
+  crc
+}
+
+///|
+/// 8-way slicing CRC-32C over `Bytes` (benchmark/alternative path).
+pub fn crc32c_slice8(data : Bytes) -> UInt32 {
+  update_slice8(0xFFFFFFFFU, data[:]) ^ 0xFFFFFFFFU
+}
+
+///|
+/// Reference 4-slice scalar CRC-32C over `Bytes` (kept for bit-exact
+/// regression testing and before/after benchmarking).
+pub fn crc32c_scalar(data : Bytes) -> UInt32 {
+  update_scalar4(0xFFFFFFFFU, data[:]) ^ 0xFFFFFFFFU
+}
+
+///|
+/// Reference 4-slice scalar CRC-32C over `BytesView`.
+pub fn crc32c_scalar_view(data : BytesView) -> UInt32 {
+  update_scalar4(0xFFFFFFFFU, data) ^ 0xFFFFFFFFU
+}
+
+///|
+pub fn Crc32c::update_view(self : Crc32c, data : BytesView) -> Unit {
+  self.state = update_slice16(self.state, data)
 }
 
 ///|

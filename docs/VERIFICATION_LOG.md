@@ -6,28 +6,28 @@
 
 ## 1. 五层验证闭环体系
 
-本项目构建“RFC 官方向量 + 零依赖 Python 独立线级对拍与 Go `pion/sctp` 实时双向互操作 + 确定性网络混沌仿真与安全对抗测试 + 三端零警告 CI 门禁（145 项全量测试）+ 12 项跨后端基准”五层验证闭环：
+本项目构建“RFC 官方向量 + 零依赖 Python 独立线级对拍与 Go `pion/sctp` 实时双向互操作 + 确定性网络混沌仿真与安全对抗测试 + 三端零警告 CI 门禁（166 项全量测试）+ 19 项跨后端基准”五层验证闭环：
 
 ```mermaid
 flowchart LR
     L1["Layer 1\nRFC 官方向量\nRFC 3720 App. B CRC-32C 校验值\nRFC 4231 / RFC 1982"]
     L2["Layer 2\nPython 独立线级对拍 (10/10)\n+ Go pion/sctp 实时双向互操作 (2/2)"]
     L3["Layer 3\n22 大混沌仿真 + 47 项安全对抗\n+ 9 项符合性 + 32 项多宿主\n+ 6 项 RFC 8832 DCEP 测试"]
-    L4["Layer 4\n三端 145 项零警告回归\nWasm / JS / Native MSVC\nmoon fmt & .mbti 门禁"]
-    L5["Layer 5\n12 项三端性能基准\nbench/bench_wbtest.mbt\nmoon bench 实测"]
+    L4["Layer 4\n三端 166 项零警告回归\nWasm / JS / Native MSVC\nmoon fmt & .mbti 门禁"]
+    L5["Layer 5\n19 项三端性能基准\nbench/bench_wbtest.mbt\nmoon bench 实测"]
 
     L1 --> L2 --> L3 --> L4 --> L5
 ```
 
-### 1.1 各层验证覆盖明细与全仓 145 项测试分布
+### 1.1 各层验证覆盖明细与全仓 166 项测试分布
 
 | 验证层级 | 测试文件 / 工具路径 | 用例数 | 覆盖明细 |
 | :--- | :--- | :---: | :--- |
 | **Layer 1：IETF 官方向量与编解码单测** | `crc32c/crc32c_test.mbt`、`cookie/cookie_test.mbt`、`packet/packet_test.mbt` | **16** (`2 + 2 + 12`) | RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`"123456789"` → `0xE3069283` 等；CRC-32C 算法定义见 RFC 9260 §6.8 / Appendix A）；RFC 4231 HMAC-SHA256 官方向量与 76B format-v2 State Cookie（含 Tie-Tags）封/解/过期/防篡改及 v1 向后兼容；RFC 1982 32-bit TSN & 16-bit SSN 回绕边界；全部 14 类 Chunk 编解码往返、非 4 倍数多 Chunk 捆绑、INIT_ACK 非对齐 State Cookie 后接 Unrecognized Parameter 4B 填充回归、畸形长度/保留标志位拒绝、多宿主 IPv4/IPv6 地址 TLV 编解码往返 |
 | **Layer 2：跨语言线级对拍与工业级 Go `pion/sctp` 实时互操作** | `harness/interop_wire.py`、`harness/interop_cli/`、`harness/wire_vectors_generated_test.mbt`、`harness/pion_bridge/`、`harness/pion_interop/` | **4** (`3 + 1`，+10/10 Python + 2/2 Go `pion/sctp`) | **Python 10/10 PASS**（纯标准库无表按位 Castagnoli `0x82F63B78` CRC-32C + 76B v2 Cookie + 6 类报文双向对拍）；**Go `github.com/pion/sctp` 实时双向实线互操作 2/2 PASS**（Linux CI 执行 `pion/sctp` Client ⇄ `moonsctp` Server 与 `moonsctp` Client ⇄ `pion/sctp` Server 真实 4-Way Cookie 握手、多流 DATA+SACK、以及 RFC 8832 `DATA_CHANNEL_OPEN`/`ACK` & PPID 50/51/53/56 逐字节互验） |
 | **Layer 3：确定性混沌仿真 + 安全对抗 + RFC 9260 符合性表驱动 + 多宿主 + RFC 8832 DCEP** | `association/{chaos,multihoming_chaos,adversarial,redteam_regression,conformance,multihoming,multihoming_b3,multihoming_wb,path}_test.mbt`、`dcep/dcep_test.mbt` | **116** (`22 + 47 + 9 + 32 + 6`) | **22 大混沌仿真场景**（15 项单路径 + 7 项多宿主全链 chaos 16-22）：完整 4-Way 握手+双向收发+心跳+3-Way 关闭、跨流无队头阻塞、15% 丢包 + 乱序 + 重复包收敛、RFC 3758 `FORWARD_TSN` 跳帧、RFC 1982 回绕、丢 `COOKIE_ACK` 后 T1-cookie 重发收敛、Case E 超期重答、`ShutdownPending` 重发保持、对端崩溃重启（`Event::Restart`）、同时建连（Item B）、T1-init 8 次超限终止、连续 T3 超限关闭 + SACK 清零、T5-shutdown-guard、零窗口指数退避探测、Stale Cookie ERROR 静默丢弃；**多宿主 chaos 16-22**：主路径 100% 丢包 → `Path.Max.Retrans` 计错 `PathInactive` → 备选路径完整送达 + 重传块出现在备选出包 + flightsize 守恒、HB 失效与复活（nonce 逐次变化 → `PathInactive` → HB-ACK → `PathActive` + 计数清零 + 主路径恢复承载）、§5.2.4 Restart 多路径版（旧化身分片不进入新会话重组、无重复交付、路径表重建）、§8.4 OOTB 八类矩阵多宿主维度（VTag/T 位/块型 + 地址 TLV）、双地址同时建连（Item B + Action B 收敛、地址组合去重）、per-path 拥塞隔离（§7.2.3）、PMTU 降升（AMDCS=min、不重分片已入队分片、`MIN_PMTU=512`、伪造 ICMP 拒绝）；**47 项独立安全对抗测试**（含 `redteam_regression_test.mbt` 4 项）：CRC-32C 篡改、伪造/零 VTag、Cookie 篡改/过期/错密钥、100 伪造 INIT 抗 SYN Flood、未握手注入、错 VTag 伪造 ABORT 静默免疫、Table 12 未列组合静默丢弃、错误端口拦截、未来 SACK 防护、FORWARD_TSN 防误推、TSN 洪泛防 OOM、`a_rwnd` 饱和钳位、**§8.4 OOTB 矩阵（adv 33–40 + 0-chunk 越界防护）**、HostName 参数 ABORT(cause 5)（adv 41）、**Item B 客户端态（adv 42–43）**、无效流 ERROR(cause 1)、**`COOKIE_ECHO`/`SHUTDOWN_COMPLETE(T=1)` VTag 捆绑及 `Closed` `vtag=0` 拦截**、**延迟 SACK `flightsize` 守恒 & `MIN_PMTU=512` `28B` 开销线长断言**、**0-byte DATA 拒绝与 `ABORT(Cause 9)`**；**9 项 RFC 9260 符合性表驱动测试**：Table 12 七行组合逐行判定（t12 01）、Action A 重启重建 TCB + 拥塞初值复位（t12 02）、未列 X/M+Tie-Tag 静默丢弃（t12 03）、§9.2 SHUTDOWN-SENT 应答 DATA（sd 01）、SHUTDOWN-ACK-SENT 重发（sd 02）、Fast Recovery 全链路（fr 01）、§5.2.3 意外 INIT ACK 静默丢弃（a4）、I 位（§3.3.1 定义）（a14）、§3.2.1 Table 3 四类 action 位 + Unrecognized Parameter(8)（a15）；**32 项多宿主专项测试**：`path_test.mbt` 10 项 + `multihoming_test.mbt` 6 项 + `multihoming_b3_test.mbt` 10 项 + `multihoming_wbtest.mbt` 6 项；**6 项 RFC 8831/8832 WebRTC DCEP 专项测试**（`dcep/dcep_test.mbt`）：6 类通道线级编解码往返、畸形帧/非法 UTF-8 对抗拒绝、DTLS 角色奇偶流分配与流碰撞 + 空消息 PPID 56/57、多通道异构可靠/PR-SCTP/无序端到端、15% 丢包+乱序混沌 WebRTC 多通道并发仿真、以及红队符合性回归（`Connecting` 态强制 `U=0` 与隐式转 `Open`、流槽复用与失败零泄漏、无序 DCEP/违背奇偶性 `OPEN`/非法空消息哨兵拦截） |
-| **Layer 4：根门面与基准健壮性回归 + CI 门禁** | `moonsctp_test.mbt`、`moonsctp_wbtest.mbt`、`web_api/web_api_test.mbt`、`bench/bench_wbtest.mbt`、`.github/workflows/ci.yml` | **9** (`4 + 1 + 3 + 1`) | 根门面 API 与选项构造器黑盒/白盒回归（5 项）+ `web_api` 浏览器实验室导出包回归（3 项）+ 基准套件正确性自检（1 项）；Linux & Windows MSVC 双平台 CI 强制 `moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d`、`moon test --target wasm/js/native -d`（全仓 **145/145** 零警告通过）、`interop_wire.py` 跨语言对拍与 Linux Go `pion/sctp` 实时双向互操作 |
-| **Layer 5：12 项跨后端性能基准** | `bench/bench_wbtest.mbt` | **12 benches** | 使用白盒 `@bench.T` 覆盖 Castagnoli CRC-32C（1KB/16KB）、HMAC Cookie `seal`/`open`、`Packet` 1KB 编解码、多 Chunk 捆绑、无状态 `process_stateless_init`、完整 4-Way 握手、1KB DATA+SACK、8KB 7 分片重组与 4 流 16 消息并发交付 |
+| **Layer 4：根门面与基准健壮性回归 + CI 门禁** | `moonsctp_test.mbt`、`moonsctp_wbtest.mbt`、`web_api/web_api_test.mbt`、`bench/bench_wbtest.mbt`、`.github/workflows/ci.yml` | **9** (`4 + 1 + 3 + 1`) | 根门面 API 与选项构造器黑盒/白盒回归（5 项）+ `web_api` 浏览器实验室导出包回归（3 项）+ 基准套件正确性自检（1 项）；Linux & Windows MSVC 双平台 CI 强制 `moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d`、`moon test --target wasm/js/native -d`（全仓 **166/166** 零警告通过）、`interop_wire.py` 跨语言对拍与 Linux Go `pion/sctp` 实时双向互操作 |
+| **Layer 5：19 项跨后端性能基准** | `bench/bench_wbtest.mbt`、`crc32c/crc32c_bench_wbtest.mbt` | **19 benches** | 使用白盒 `@bench.T` 覆盖 Castagnoli CRC-32C（1KB/16KB/64KB，16 路快路径 vs 4 路标量参考）、HMAC Cookie `seal`/`open`、`Packet` 1KB 编解码、多 Chunk 捆绑、无状态 `process_stateless_init`、完整 4-Way 握手、1KB DATA+SACK、8KB/32KB/64KB 分片重组、4/16/64 并发流多流交付与 PR-SCTP `MaxRetransmits(0)` 丢包 + `FORWARD_TSN` 解锁 |
 
 ### 1.2 三端性能基准实测记录（`moon bench`）
 
@@ -47,6 +47,33 @@ flowchart LR
 | 10 | 单条 1KB DATA `send+handle+SACK` | 17.41 µs ± 814 ns | 73.63 µs ± 6.61 µs | **10.28 µs ± 336 ns** |
 | 11 | 多分片 8KB (7 分片) 端到端重组交付 | 177.89 µs ± 17.65 µs | 558.66 µs ± 25.33 µs | **76.38 µs (~107 MB/s)** |
 | 12 | 4 并发流 16 消息多流交付 | 227.89 µs ± 15.30 µs | 427.93 µs ± 35.23 µs | **78.44 µs (~204K msgs/s)** |
+
+### 1.3 `v0.7.0` CRC-32C 切片加速与新增基准实测（MoonBit 1.0.0-rc3 / moon 0.1.20261218）
+
+同一进程内对比 4 路标量参考实现（`crc32c_scalar`）与 16 路切片快路径（`crc32c`），以及 8 路切片（`crc32c_slice8`）的 16KB 参考值：
+
+| 数据量 | 后端 | 4 路标量参考 | 8 路切片 | 16 路切片（默认） | 16 路相对标量加速 |
+| :---: | :---: | ---: | ---: | ---: | ---: |
+| 1KB | Wasm | 7.76 µs (~132 MB/s) | — | **7.35 µs (~139 MB/s)** | +5.6% |
+| 16KB | Wasm | 124.25 µs (~132 MB/s) | 115.53 µs (~142 MB/s) | **110.14 µs (~149 MB/s)** | +12.8% |
+| 64KB | Wasm | 490.86 µs (~134 MB/s) | — | **440.50 µs (~149 MB/s)** | +11.4% |
+| 1KB | Native MSVC | 4.01 µs (~255 MB/s) | — | **3.42 µs (~299 MB/s)** | +17.2% |
+| 16KB | Native MSVC | 60.06 µs (~273 MB/s) | 51.99 µs (~315 MB/s) | **47.77 µs (~343 MB/s)** | +25.7% |
+| 64KB | Native MSVC | 242.90 µs (~270 MB/s) | — | **193.53 µs (~339 MB/s)** | +25.5% |
+
+新增场景基准（`bench/bench_wbtest.mbt` 13–19，Wasm / Native 实测）：
+
+| # | 基准项 | Wasm (`mean ± σ`) | Native MSVC (`mean ± σ`) |
+| :---: | :--- | ---: | ---: |
+| 13 | CRC-32C 64KB（16 路切片） | 462.71 µs ± 4.96 µs | **197.23 µs ± 5.06 µs** |
+| 14 | CRC-32C 64KB（4 路标量参考） | 487.14 µs ± 6.98 µs | 276.40 µs ± 73.14 µs |
+| 15 | 32KB 报文分片（28 片）重组交付 | 3.21 ms ± 162 µs | **2.64 ms ± 665 µs** |
+| 16 | 64KB 报文分片（55 片）重组交付 | 6.52 ms ± 270 µs | **4.03 ms ± 65 µs** |
+| 17 | 16 并发流 × 4 消息（64 条） | 3.37 ms ± 132 µs | **2.44 ms ± 76 µs** |
+| 18 | 64 并发流 × 4 消息（256 条） | 14.79 ms ± 573 µs | **10.68 ms ± 325 µs** |
+| 19 | PR-SCTP `MaxRetransmits(0)` 丢包 + `FORWARD_TSN` 解锁 | 241.90 µs ± 8.26 µs | **143.47 µs ± 4.80 µs** |
+
+> `encode_packet` / `decode_packet` 零拷贝切片评估结论：当前 `Packet`/`Chunk` 公开 ABI 以 `Bytes` 拥有型载荷暴露（`DataChunk.payload : Bytes`、`Heartbeat(Bytes)` 等），`decode_packet` 已通过 `BytesView` 切片零拷贝读取并在构造 `Chunk` 时按需 `to_owned()`；若改为全零拷贝需把公开结构字段改为 `BytesView`，属于破坏性 ABI 变更，故 `v0.7.0` 保持 ABI 稳定，仅保留 `BytesView` 入参与 `sctp_packet_checksum` 的零拷贝校验路径。
 
 ---
 
@@ -120,6 +147,15 @@ flowchart LR
   5. **P2-2 / P2-3 文档与桥接自测补强**：同步 `README` 4B 填充说明、`ARCHITECTURE.md` PMDCS 公式、`SECURITY_AUDIT.md` 与 `VERIFICATION_LOG.md` 计数，并加强 `harness/pion_bridge/bridge_test.mbt` 为真实 4-Way 握手 + DCEP + 双向数据往返验证。
 - **修复与回归固化**：全部 11 项发现一次闭环，`.mbti` 仅产生 1 行必要的常量修正（`association/pkg.generated.mbti`: `DEFAULT_AM_DCS = 1472`）；新增 `association/redteam_regression_test.mbt`（4 项）并扩充 `dcep/dcep_test.mbt`（+1 项），全仓三端测试由 140 项增至 **145/145**（Wasm / JS / Native MSVC 零警告通过），Python 线级对拍（10/10）与 Go `pion/sctp` 双向实线互操作（2/2）全绿。
 
+### 实录 11：`v0.7.0` CRC-32C 切片加速、零侵入可观测性、双进程 UDP CLI 与属性/模糊测试（145 → 166）
+
+- **CRC-32C 8/16 路切片加速**：`crc32c/crc32c.mbt` 由 4 路切片扩展为 16 张 256 项查表（4096 项，模块初始化一次构建），默认 `Crc32c::update_view` 走 16 路切片主循环 + 8/4/1 字节尾部；原 4 路标量实现保留为 `update_scalar4` 并导出 `crc32c_scalar` / `crc32c_scalar_view` 参考 API，另提供 `crc32c_slice8` 8 路切片对照。`crc32c/crc32c_wbtest.mbt` 对长度 0..1024 全枚举、64 组随机大缓冲（≤64KB）、32 组任意流式切分与 `sctp_packet_checksum` 做位级等价回归；`.mbti` 仅新增 3 个参考/对照函数，既有符号零变更。评估结论：MoonBit 安全 `BytesView` API 不暴露零拷贝 `v128` 加载（`@simd.v128_load` 仅接受 `FixedArray[Byte]`，`unsafe_extract_v128_aligned` 属 `#unsafe` 且不在公开 ABI），且 CRC-32C 在无 PCLMUL 时受查表吞吐限制，故采用 8/16 路切片作为跨三端最优路径。
+- **零侵入可观测性**：新增 `association/observability.mbt`，提供 `ObservabilitySnapshot`（状态、cwnd/ssthresh、RTO/SRTT/RTTVAR、flightsize、peer_rwnd、收发/重传/FORWARD_TSN/交付计数、RTO 采样数、cwnd 变更数、每流 `StreamBacklog`（排队/未发送/在途块与字节、入站待重组分片与字节）、`ReassemblyStats`（完成数、待重组分片/字节、最大/总/平均重组延迟）、路径数与活跃路径数）与 6 类 `ObservabilityEvent`（`CwndChanged`、`RtoSampled`、`Retransmitted`、`ReassemblyCompleted`、`ForwardTsnSent`、`PathChanged`）。事件录制默认关闭（`obs_capacity = 0`），`enable_observability(capacity)` 开启有界环形缓冲（1..4096），`disable_observability` 关闭；协议状态机不读取任何观测字段，Sans-I/O 纯度与既有 `.mbti` 零破坏。`RecvTracker` 为每个分片记录到达时间，在有序/无序消息交付时计算重组延迟；`SendQueue::on_sack` 通过私有 `SackOutcome` 回传 RTT 样本与 cwnd 前后值；多宿主路径在 `on_hb_ack` / `on_hb_timeout` / `handle_path_t3_expiry` / `apply_sack_outcome` 记录 RTO 样本、cwnd 演进与路径状态迁移。根门面同步导出 `enable_observability` / `observability_snapshot` / `drain_observability_events`。新增 `association/observability_test.mbt`（2 项）验证快照、重组延迟、RTO 采样、cwnd 演进、流积压深度与环形缓冲截断。
+- **双进程 UDP CLI**：`examples/udp_tunnel/cli.mbt` 新增 `server` / `client` / `demo` 子命令与 `ServerOptions` / `ClientOptions` / `ServerReport` / `ClientReport`，支持 `--listen` / `--connect`、`--loss`、`--jitter`、`--seed`、`--duration`、`--messages`、`--size`、`--streams`、`--timeout`、`--verbose`；确定性 xorshift32 丢包直接丢弃出站数据报，抖动进入延迟队列并在到期后发送，退出前排空延迟队列。`cmd/main.mbt` 改为 `@env.args()` 分发。新增 3 项 Native 真实 UDP 测试（参数解析、抖动下双进程优雅关闭、15% 丢包下 SCTP 重传恢复）。
+- **基准扩充**：`bench/bench_wbtest.mbt` 新增 13–19（CRC 64KB 快/标量、32KB/64KB 分片重组、16/64 并发流、PR-SCTP `MaxRetransmits(0)` 丢包 + `FORWARD_TSN` 解锁），`pump_all` 最大轮次由 32 提升至 256 以覆盖 64KB/64 流场景；`crc32c/crc32c_bench_wbtest.mbt` 新增 1KB/16KB/64KB 标量 vs 8/16 路切片对照。
+- **属性测试与确定性模糊**：`packet/serial_property_test.mbt` 覆盖 RFC 1982 32-bit TSN 边界点（0、2^31、回绕）、2 万组随机对（反对称/差值符号/后继序）、1 万组半空间传递性与 16-bit SSN 回绕/高位屏蔽/1 万组随机对；`association/recv_queue_wbtest.mbt` 覆盖 Gap Ack Block 合并与 64 块截断、重复 TSN 64 项截断、极端 `a_rwnd`（0/65536）与缓冲记账、有序/无序边界分片与缺失中间片、`FORWARD_TSN` 剪枝、4096 前跳 / 1024 乱序 / 128 每流槽防 OOM 上限、超大载荷与非法流异常，以及 6000 轮确定性种子模糊（每轮校验 SACK 块数/范围、重复 TSN 上限、乱序 TSN 有序性与缓冲非负）；`packet/fuzz_test.mbt` 覆盖畸形 TLV 长度、嵌套填充、截断 Chunk、极端 SACK 窗口、未知 Chunk 四类 action 位、4000 轮随机变异与 5000 轮地址参数/Supported Address Types 垃圾输入，全路径零 panic。
+- **门禁结果**：`moon fmt --check` 通过；`moon info` 后 `.mbti` 仅新增 `crc32c` 3 个参考函数、`association` 观测类型/方法与根门面 3 个导出，既有符号零删除/零改签；`moon check -d` 零警告；Wasm / JS / Native MSVC 三端均 **166/166** 通过；`examples/udp_tunnel` Native 7/7 通过。
+
 ---
 
 ## 3. 可复现验证命令清单
@@ -143,7 +179,7 @@ python3 harness/interop_wire.py
 # 4. 5 阶段一键 CLI 实景演示
 moon run cmd/main
 
-# 5. 12 项跨后端性能基准测试
+# 5. 19 项跨后端性能基准测试
 moon bench --target wasm bench
 moon bench --target js bench
 moon bench --target native bench

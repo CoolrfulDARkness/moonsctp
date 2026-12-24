@@ -6,6 +6,7 @@ priv struct RecvFrag {
   beginning : Bool
   ending : Bool
   payload : Bytes
+  arrival_ms : UInt64
 }
 
 ///|
@@ -14,6 +15,19 @@ priv struct OrderedMsgBuf {
   stream_seq : UInt32
   frags : Array[RecvFrag]
   mut total_bytes : Int32
+  first_arrival_ms : UInt64
+}
+
+///|
+/// Private per-delivery reassembly observation drained by the association
+/// into its opt-in observability event stream.
+priv struct DeliveryObservation {
+  stream_id : UInt32
+  ppid : UInt32
+  unordered : Bool
+  fragments : Int32
+  bytes : Int32
+  latency_ms : UInt64
 }
 
 ///|
@@ -52,6 +66,10 @@ priv struct RecvTracker {
   base_arwnd : UInt32
   max_recv_buf : Int32
   mut buffered_bytes : Int32
+  mut reassembly_completed : Int32
+  mut reassembly_max_latency_ms : UInt64
+  mut reassembly_total_latency_ms : UInt64
+  mut pending_observations : Array[DeliveryObservation]
 }
 
 ///|
@@ -87,7 +105,46 @@ fn RecvTracker::new(
     base_arwnd,
     max_recv_buf,
     buffered_bytes: 0,
+    reassembly_completed: 0,
+    reassembly_max_latency_ms: 0UL,
+    reassembly_total_latency_ms: 0UL,
+    pending_observations: [],
   }
+}
+
+///|
+fn RecvTracker::take_observations(
+  self : RecvTracker,
+) -> Array[DeliveryObservation] {
+  let out = self.pending_observations
+  self.pending_observations = []
+  out
+}
+
+///|
+fn RecvTracker::note_delivery(
+  self : RecvTracker,
+  stream_id : UInt32,
+  ppid : UInt32,
+  unordered : Bool,
+  fragments : Int32,
+  bytes : Int32,
+  latency_ms : UInt64,
+) -> Unit {
+  self.reassembly_completed = self.reassembly_completed + 1
+  if latency_ms > self.reassembly_max_latency_ms {
+    self.reassembly_max_latency_ms = latency_ms
+  }
+  self.reassembly_total_latency_ms = self.reassembly_total_latency_ms +
+    latency_ms
+  self.pending_observations.push({
+    stream_id,
+    ppid,
+    unordered,
+    fragments,
+    bytes,
+    latency_ms,
+  })
 }
 
 ///|
@@ -177,6 +234,7 @@ fn RecvTracker::drain_ordered_stream(
   self : RecvTracker,
   stream_id : UInt32,
   delivered : Array[DeliveredMessage],
+  now_ms : UInt64,
 ) -> Unit {
   let st = self.streams[stream_id.reinterpret_as_int()]
   while true {
@@ -210,6 +268,12 @@ fn RecvTracker::drain_ordered_stream(
     }
     let payload = concat_frags(msg_buf.frags, 0, n - 1)
     let ppid = msg_buf.frags[0].ppid
+    let latency = if now_ms >= msg_buf.first_arrival_ms {
+      now_ms - msg_buf.first_arrival_ms
+    } else {
+      0UL
+    }
+    self.note_delivery(stream_id, ppid, false, n, msg_buf.total_bytes, latency)
     self.buffered_bytes = max_int(0, self.buffered_bytes - msg_buf.total_bytes)
     let _ = st.pending_ordered.remove(found_idx)
     st.next_ssn = @packet.ssn_inc(st.next_ssn)
@@ -222,6 +286,7 @@ fn RecvTracker::drain_unordered_stream(
   self : RecvTracker,
   stream_id : UInt32,
   delivered : Array[DeliveredMessage],
+  now_ms : UInt64,
 ) -> Unit {
   let st = self.streams[stream_id.reinterpret_as_int()]
   while true {
@@ -254,9 +319,26 @@ fn RecvTracker::drain_unordered_stream(
     let payload = concat_frags(st.pending_unordered, matched_start, matched_end)
     let ppid = st.pending_unordered[matched_start].ppid
     let mut removed_bytes = 0
+    let mut earliest_arrival = st.pending_unordered[matched_start].arrival_ms
     for k = matched_start; k <= matched_end; k = k + 1 {
       removed_bytes = removed_bytes + st.pending_unordered[k].payload.length()
+      if st.pending_unordered[k].arrival_ms < earliest_arrival {
+        earliest_arrival = st.pending_unordered[k].arrival_ms
+      }
     }
+    let latency = if now_ms >= earliest_arrival {
+      now_ms - earliest_arrival
+    } else {
+      0UL
+    }
+    self.note_delivery(
+      stream_id,
+      ppid,
+      true,
+      matched_end - matched_start + 1,
+      removed_bytes,
+      latency,
+    )
     let next_list : Array[RecvFrag] = Array(
       capacity=n - (matched_end - matched_start + 1),
     )
@@ -309,6 +391,7 @@ fn RecvTracker::ack_invalid_stream(
 fn RecvTracker::on_data(
   self : RecvTracker,
   chunk : @packet.DataChunk,
+  now_ms : UInt64,
 ) -> Array[DeliveredMessage] raise AssocError {
   if chunk.stream_id >= self.streams.length().reinterpret_as_uint() {
     raise InvalidStream(chunk.stream_id)
@@ -339,6 +422,14 @@ fn RecvTracker::on_data(
   if chunk.unordered {
     if chunk.beginning && chunk.ending {
       self.insert_tsn(chunk.tsn)
+      self.note_delivery(
+        chunk.stream_id,
+        chunk.ppid,
+        true,
+        1,
+        chunk.payload.length(),
+        0UL,
+      )
       delivered.push({
         stream_id: chunk.stream_id,
         ppid: chunk.ppid,
@@ -361,10 +452,11 @@ fn RecvTracker::on_data(
       beginning: chunk.beginning,
       ending: chunk.ending,
       payload: chunk.payload,
+      arrival_ms: now_ms,
     })
     st.unordered_bytes = next_unordered
     self.buffered_bytes = self.buffered_bytes + chunk.payload.length()
-    self.drain_unordered_stream(chunk.stream_id, delivered)
+    self.drain_unordered_stream(chunk.stream_id, delivered, now_ms)
     return delivered
   }
 
@@ -401,6 +493,7 @@ fn RecvTracker::on_data(
       beginning: chunk.beginning,
       ending: chunk.ending,
       payload: chunk.payload,
+      arrival_ms: now_ms,
     })
     slot.total_bytes = next_total
     self.buffered_bytes = self.buffered_bytes + chunk.payload.length()
@@ -409,13 +502,21 @@ fn RecvTracker::on_data(
     if chunk.stream_seq == st.next_ssn && chunk.beginning && chunk.ending {
       self.insert_tsn(chunk.tsn)
       st.next_ssn = @packet.ssn_inc(st.next_ssn)
+      self.note_delivery(
+        chunk.stream_id,
+        chunk.ppid,
+        false,
+        1,
+        chunk.payload.length(),
+        0UL,
+      )
       delivered.push({
         stream_id: chunk.stream_id,
         ppid: chunk.ppid,
         unordered: false,
         payload: chunk.payload,
       })
-      self.drain_ordered_stream(chunk.stream_id, delivered)
+      self.drain_ordered_stream(chunk.stream_id, delivered, now_ms)
       return delivered
     }
     if st.pending_ordered.length() >= MAX_PENDING_ORDERED_PER_STREAM {
@@ -434,14 +535,16 @@ fn RecvTracker::on_data(
           beginning: chunk.beginning,
           ending: chunk.ending,
           payload: chunk.payload,
+          arrival_ms: now_ms,
         },
       ],
       total_bytes: chunk.payload.length(),
+      first_arrival_ms: now_ms,
     })
     self.buffered_bytes = self.buffered_bytes + chunk.payload.length()
   }
 
-  self.drain_ordered_stream(chunk.stream_id, delivered)
+  self.drain_ordered_stream(chunk.stream_id, delivered, now_ms)
   delivered
 }
 
@@ -452,6 +555,7 @@ fn RecvTracker::on_data(
 fn RecvTracker::on_forward_tsn(
   self : RecvTracker,
   ft : @packet.ForwardTsnChunk,
+  now_ms : UInt64,
 ) -> Array[DeliveredMessage] {
   let delivered : Array[DeliveredMessage] = []
 
@@ -516,7 +620,7 @@ fn RecvTracker::on_forward_tsn(
           st.pending_ordered.push(kept[j])
         }
         self.buffered_bytes = max_int(0, self.buffered_bytes - removed_bytes)
-        self.drain_ordered_stream(entry.stream_id, delivered)
+        self.drain_ordered_stream(entry.stream_id, delivered, now_ms)
       }
     }
   }

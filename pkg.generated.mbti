@@ -14,6 +14,10 @@ pub fn crc32c(Bytes) -> UInt32
 
 pub fn decode_packet(BytesView) -> @packet.Packet raise @packet.PacketError
 
+pub fn drain_observability_events(@association.Association) -> Array[@association.ObservabilityEvent]
+
+pub fn enable_observability(@association.Association, capacity? : Int32) -> Unit
+
 pub fn encode_packet(@packet.Packet) -> Bytes raise @packet.PacketError
 
 pub fn handle_ootb(@association.Config, BytesView, UInt64) -> Bytes? raise @association.AssocError
@@ -21,6 +25,8 @@ pub fn handle_ootb(@association.Config, BytesView, UInt64) -> Bytes? raise @asso
 pub fn new_client(@association.Config) -> @association.Association raise @association.AssocError
 
 pub fn new_server(@association.Config) -> @association.Association raise @association.AssocError
+
+pub fn observability_snapshot(@association.Association) -> @association.ObservabilitySnapshot
 
 pub fn open_cookie(Bytes, Bytes, UInt64, UInt64) -> @cookie.CookiePayload raise @cookie.CookieError
 

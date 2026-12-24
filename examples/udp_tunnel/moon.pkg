@@ -4,6 +4,7 @@ import {
   "CoolrfulDARkness/moonsctp/packet",
   "moonbitlang/async",
   "moonbitlang/async/socket",
+  "moonbitlang/core/string",
 }
 
 supported_targets = "native"
