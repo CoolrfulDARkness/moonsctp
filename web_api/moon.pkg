@@ -11,14 +11,5 @@ import {
 }
 
 options(
-  link: {
-    "js": {
-      "exports": [
-        "run_hol_comparison",
-        "run_prsctp_demo",
-        "run_security_drill",
-      ],
-      "format": "esm",
-    },
-  },
+  link: { "js": { "format": "esm" } },
 )

@@ -41,8 +41,8 @@ jobs:
           # URLs return 403), so the toolchain cannot be pinned at install time.
           # Record what CI actually used; drift is a warning, not a failure.
           moon version --all
-          recorded=0.1.20261119
-          if ! moon version --all 2>&1 | grep -Fq "0.1.20261119"; then
+          recorded=0.1.20261218
+          if ! moon version --all 2>&1 | grep -Fq "0.1.20261218"; then
             echo "::warning::MoonBit toolchain differs from the recorded $recorded. This build used a different compiler; if the upgrade is intentional, update README.md and this step."
           fi
       - name: Build pure-MoonBit web_api JS ESM bundle

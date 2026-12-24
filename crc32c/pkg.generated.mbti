@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "CoolrfulDARkness/moonsctp/crc32c"
 
 // Values
@@ -11,9 +11,7 @@ pub fn sctp_packet_checksum(BytesView) -> UInt32
 // Errors
 
 // Types and methods
-pub struct Crc32c {
-  // private fields
-}
+type Crc32c
 pub fn Crc32c::finalize(Self) -> UInt32
 pub fn Crc32c::new() -> Self
 pub fn Crc32c::update(Self, Bytes) -> Unit

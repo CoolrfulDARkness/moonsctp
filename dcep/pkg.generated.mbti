@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "CoolrfulDARkness/moonsctp/dcep"
 
 import {
@@ -111,9 +111,7 @@ pub(all) enum DataChannelEvent {
   BinaryMessage(UInt32, Bytes)
 }
 
-pub struct DataChannelManager {
-  // private fields
-}
+type DataChannelManager
 pub fn DataChannelManager::channel_count(Self) -> Int32
 pub fn DataChannelManager::channel_info(Self, UInt32) -> ChannelInfo?
 pub fn DataChannelManager::channel_state(Self, UInt32) -> ChannelState?

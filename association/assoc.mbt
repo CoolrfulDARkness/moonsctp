@@ -1,64 +1,64 @@
 ///|
 /// Sans-I/O RFC 9260 SCTP + RFC 3758 PR-SCTP Association State Machine.
 /// All internal state and cryptographic secrets are strictly private.
-pub struct Association {
-  priv cfg : Config
-  priv is_server : Bool
-  priv mut assoc_state : AssocState
+struct Association {
+  cfg : Config
+  is_server : Bool
+  mut assoc_state : AssocState
   // RFC 9260 §5.2.4 Table 12 Action A: the local Verification Tag is mutable —
   // an association restart adopts the new Initiate Tag minted by the §5.2.2
   // INIT ACK response into the restart State Cookie.
-  priv mut local_vtag : UInt32
+  mut local_vtag : UInt32
   // RFC 9260 §5.2.2 Tie-Tags: a 64-bit nonce stored in the TCB and inside
   // restart State Cookies linking a restarting peer to this TCB without
   // revealing the real Verification Tags.
-  priv local_tie_tag : UInt32
-  priv peer_tie_tag : UInt32
-  priv mut peer_vtag : UInt32
-  priv mut negotiated_out_streams : UInt32
-  priv mut negotiated_in_streams : UInt32
-  priv mut peer_forward_tsn : Bool
-  priv mut send_q : SendQueue?
-  priv mut recv_t : RecvTracker?
-  priv outbound : Array[(Bytes, Bytes)]
-  priv consumed_cookies : Array[Bytes]
-  priv mut saved_cookie : Bytes?
-  priv mut ctrl_rto_ms : UInt64
-  priv mut t1_deadline_ms : UInt64?
-  priv mut t2_deadline_ms : UInt64?
+  local_tie_tag : UInt32
+  peer_tie_tag : UInt32
+  mut peer_vtag : UInt32
+  mut negotiated_out_streams : UInt32
+  mut negotiated_in_streams : UInt32
+  mut peer_forward_tsn : Bool
+  mut send_q : SendQueue?
+  mut recv_t : RecvTracker?
+  outbound : Array[(Bytes, Bytes)]
+  consumed_cookies : Array[Bytes]
+  mut saved_cookie : Bytes?
+  mut ctrl_rto_ms : UInt64
+  mut t1_deadline_ms : UInt64?
+  mut t2_deadline_ms : UInt64?
   // RFC 9260 §9.2 T5-shutdown-guard (5 × RTO.Max) bounding the whole
   // shutdown sequence.
-  priv mut t5_deadline_ms : UInt64?
+  mut t5_deadline_ms : UInt64?
   // RFC 9260 §5.1.4/§16 Max.Init.Retransmits budget (T1-init + T1-cookie).
-  priv mut t1_retransmits : Int32
+  mut t1_retransmits : Int32
   // RFC 9260 §9.2/§16 Association.Max.Retrans budget (T2-shutdown).
-  priv mut t2_retransmits : Int32
+  mut t2_retransmits : Int32
   // RFC 9260 §5.2.6 Stale Cookie ERROR counter while COOKIE-ECHOED.
-  priv mut stale_cookie_errors : Int32
-  priv mut packets_sent : Int32
-  priv mut packets_recv : Int32
-  priv mut retransmissions : Int32
-  priv mut forward_tsn_sent : Int32
-  priv mut messages_delivered : Int32
+  mut stale_cookie_errors : Int32
+  mut packets_sent : Int32
+  mut packets_recv : Int32
+  mut retransmissions : Int32
+  mut forward_tsn_sent : Int32
+  mut messages_delivered : Int32
   // Phase-B step 2 multi-homing state (RFC 9260 §5.1.2/§5.4/§6.4/§8.1-8.3).
   // `paths` holds one PathState per peer destination transport address; the
   // token is the peer address bytes (multi-homing) or b"" (single-path
   // degenerate mode, where the table stays empty and the engine is inert).
-  priv paths : Array[PathState]
-  priv mut primary_path_idx : Int32
+  paths : Array[PathState]
+  mut primary_path_idx : Int32
   // RFC 9260 §6.4: source address of the last received DATA chunk; SACK
   // replies follow the DATA source.
-  priv mut last_data_src : Bytes
+  mut last_data_src : Bytes
   // RFC 9260 §8.1 association-wide error ledger (HB-driven; cleared by any
   // valid SACK / HEARTBEAT ACK).
-  priv mut assoc_error_count : Int32
+  mut assoc_error_count : Int32
   // §5.4 HEARTBEAT verification nonce counter + outstanding (token, nonce)
   // pairs awaited in HEARTBEAT ACKs.
-  priv mut hb_counter : UInt64
-  priv mut hb_outstanding : Array[(Bytes, Bytes)]
+  mut hb_counter : UInt64
+  mut hb_outstanding : Array[(Bytes, Bytes)]
   // Server side: peer addresses advertised by the remembered INIT (§5.1.2
   // rules C/D), consumed when the COOKIE ECHO builds the path table.
-  priv mut pending_peer_addrs : Array[Bytes]
+  mut pending_peer_addrs : Array[Bytes]
 }
 
 ///|

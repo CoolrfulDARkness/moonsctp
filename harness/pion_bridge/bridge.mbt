@@ -197,6 +197,7 @@ fn to_u64_ms(now_ms : Int32) -> UInt64 {
 /// Creates a new peer (`"client"` or `"server"`) on WebRTC SCTP ports 5000<->5000
 /// (matching `github.com/pion/sctp`'s `defaultSCTPSrcDstPort = 5000`).
 /// A `"client"` immediately initiates `connect(0)` and returns the `INIT` packet.
+#export_name("peer_create")
 pub fn peer_create(role : String) -> String {
   if role == "client" {
     let cfg = @assoc.Config::default_client(
@@ -287,6 +288,7 @@ fn encode_dcep_event_json(ev : @dcep.DataChannelEvent) -> String {
 /// Feeds one incoming wire SCTP packet (hex-encoded) into `peer_id`, routes any
 /// delivered messages through `@dcep.DataChannelManager`, and returns outbound
 /// wire packets and structured events as JSON.
+#export_name("peer_on_packet")
 pub fn peer_on_packet(
   peer_id : Int32,
   hex_pkt : String,
@@ -336,6 +338,7 @@ pub fn peer_on_packet(
 ///|
 /// Opens an RFC 8832 WebRTC DataChannel from `peer_id` and returns the assigned
 /// stream ID plus queued outbound wire packets (`DATA_CHANNEL_OPEN`).
+#export_name("peer_open_channel")
 pub fn peer_open_channel(
   peer_id : Int32,
   channel_type_byte : Int32,
@@ -381,6 +384,7 @@ pub fn peer_open_channel(
 
 ///|
 /// Sends a UTF-8 string message (provided as UTF-8 hex bytes) on `stream_id`.
+#export_name("peer_send_string")
 pub fn peer_send_string(
   peer_id : Int32,
   stream_id : Int32,
@@ -409,6 +413,7 @@ pub fn peer_send_string(
 
 ///|
 /// Sends a binary message (provided as hex bytes) on `stream_id`.
+#export_name("peer_send_binary")
 pub fn peer_send_binary(
   peer_id : Int32,
   stream_id : Int32,
@@ -437,6 +442,7 @@ pub fn peer_send_binary(
 
 ///|
 /// Advances protocol timers for `peer_id` at `now_ms`.
+#export_name("peer_tick")
 pub fn peer_tick(peer_id : Int32, now_ms : Int32) -> String {
   if peer_id < 0 || peer_id >= peers.length() {
     return json_err("invalid peer_id")
@@ -449,6 +455,7 @@ pub fn peer_tick(peer_id : Int32, now_ms : Int32) -> String {
 
 ///|
 /// Returns the current association state name for `peer_id`.
+#export_name("peer_state")
 pub fn peer_state(peer_id : Int32) -> String {
   if peer_id < 0 || peer_id >= peers.length() {
     return json_err("invalid peer_id")

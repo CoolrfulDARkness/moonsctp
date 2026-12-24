@@ -14,11 +14,11 @@ priv struct ManagedChannel {
 /// odd/even DTLS-role stream allocation, automatic `DATA_CHANNEL_OPEN`/`ACK`
 /// signaling, RFC 8831 §6.6 empty-message PPID 56/57 handling, and automatic
 /// reliability-policy mapping into `@association.Association`.
-pub struct DataChannelManager {
-  priv role : DtlsRole
-  priv max_streams : UInt32
-  priv mut next_local_stream : UInt32
-  priv channels : Array[ManagedChannel]
+struct DataChannelManager {
+  role : DtlsRole
+  max_streams : UInt32
+  mut next_local_stream : UInt32
+  channels : Array[ManagedChannel]
 }
 
 ///|

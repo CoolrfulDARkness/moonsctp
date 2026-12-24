@@ -8,18 +8,5 @@ import {
 }
 
 options(
-  link: {
-    "js": {
-      "exports": [
-        "peer_create",
-        "peer_on_packet",
-        "peer_open_channel",
-        "peer_send_string",
-        "peer_send_binary",
-        "peer_tick",
-        "peer_state",
-      ],
-      "format": "esm",
-    },
-  },
+  link: { "js": { "format": "esm" } },
 )

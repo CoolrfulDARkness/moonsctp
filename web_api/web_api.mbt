@@ -388,6 +388,7 @@ fn execute_hol_run(
 /// Runs a deterministic pure-MoonBit RFC 9260 simulation comparing 4-stream
 /// SCTP (independent per-stream delivery) against a Single-Stream HOL-blocked
 /// baseline under identical packet loss and reordering conditions.
+#export_name("run_hol_comparison")
 pub fn run_hol_comparison(
   loss_percent : Int32,
   reorder_enabled : Bool,
@@ -821,6 +822,7 @@ fn execute_prsctp_demo(
 /// Runs an RFC 3758 PR-SCTP reliability policy demonstration (`"reliable"`,
 /// `"max_retransmits"`, or `"timed_ms"`), dropping the first `drop_first_n`
 /// transmissions of an ephemeral frame and observing `FORWARD_TSN` unblock.
+#export_name("run_prsctp_demo")
 pub fn run_prsctp_demo(
   policy : String,
   max_rtx : Int32,
@@ -1150,6 +1152,7 @@ fn execute_security_drill(attack_mode : String) -> String raise {
 ///|
 /// Executes a real 4-way stateless Cookie handshake and the specified red-team
 /// security drill against `@association`, returning a structured JSON report.
+#export_name("run_security_drill")
 pub fn run_security_drill(attack_mode : String) -> String {
   execute_security_drill(attack_mode) catch {
     DrillFail(m) => json_error("attack_mode", attack_mode, m)

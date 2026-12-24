@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "CoolrfulDARkness/moonsctp/association"
 
 import {
@@ -73,9 +73,7 @@ pub(all) struct AssocStats {
   messages_delivered : Int32
 }
 
-pub struct Association {
-  // private fields
-}
+type Association
 pub fn Association::abort(Self, Bytes) -> Unit
 pub fn Association::change_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
 pub fn Association::connect(Self, UInt64) -> Array[Bytes] raise AssocError
