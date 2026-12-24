@@ -26,3 +26,28 @@ Windows MSVC 环境请先加载 `vcvars64.bat`：
 ```powershell
 cmd /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && moon test --target native -d && moon run cmd --target native'
 ```
+
+## 双进程 CLI 模式（v0.7.0）
+
+`cmd` 现支持独立 `server` / `client` 子命令，可在两个终端、两台机器或两个容器之间实测 RFC 6951 SCTP-over-UDP，并注入确定性丢包与抖动：
+
+```bash
+# 终端 A：服务端（监听 0.0.0.0:9899，出包 5% 丢包 + 0..3ms 抖动）
+cd examples/udp_tunnel
+moon run cmd --target native -- server \
+  --listen 0.0.0.0:9899 --loss 5 --jitter 3 --seed 7 --streams 4 --verbose
+
+# 终端 B：客户端（发送 8 条 1024B 消息，4 流轮询，等待回显后优雅关闭）
+moon run cmd --target native -- client \
+  --connect 127.0.0.1:9899 --messages 8 --size 1024 --streams 4 \
+  --loss 5 --jitter 3 --seed 11 --timeout 10 --verbose
+
+# 保留原有单进程 4 阶段环回演示
+moon run cmd --target native -- demo
+```
+
+服务端选项：`--listen <addr>`（默认 `127.0.0.1:9899`）、`--loss <0..100>`、`--jitter <ms>`、`--seed <u32>`、`--duration <sec>`（0 表示直到对端优雅关闭）、`--streams <n>`、`--verbose`。
+
+客户端选项：`--connect <addr>`、`--messages <n>`、`--size <bytes>`、`--streams <n>`、`--loss <0..100>`、`--jitter <ms>`、`--seed <u32>`、`--timeout <sec>`、`--verbose`。
+
+丢包/抖动由确定性 xorshift32 驱动：丢包直接丢弃出站 UDP 数据报，抖动将数据报放入延迟队列并在到期后发送；SCTP 自身通过 T3-rtx / 快速重传 / `FORWARD_TSN` 恢复，CLI 会打印收发数据报数、丢包/延迟计数、消息回显数与 RTT min/avg/max。

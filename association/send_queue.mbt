@@ -89,6 +89,8 @@ priv struct SendQueue {
   // abandonments since the last drain — the association applies them to the
   // owning PathStates (`on_flightsize_change(-bytes)`, §6.4 accounting).
   mut pending_abandoned : Array[(Bytes, Int32)]
+  // Total DATA chunks abandoned by PR-SCTP (observability counter).
+  mut abandoned_chunks : Int32
 }
 
 ///|
@@ -151,6 +153,7 @@ fn SendQueue::new(
     probe_backoff_ms: rto_initial_ms,
     am_dcs: DEFAULT_AM_DCS,
     pending_abandoned: [],
+    abandoned_chunks: 0,
   }
 }
 
@@ -262,6 +265,7 @@ fn SendQueue::abandon_message(self : SendQueue, msg_id : Int32) -> Unit {
       c.abandoned = true
       c.in_flight = false
       c.needs_retransmit = false
+      self.abandoned_chunks = self.abandoned_chunks + 1
     }
   }
 }
@@ -461,6 +465,11 @@ fn SendQueue::prune_acked(self : SendQueue) -> Unit {
 priv struct SackOutcome {
   by_path : Array[(Bytes, Int32)]
   fast_rtx_paths : Array[Bytes]
+  rtt_sample : UInt64?
+  cwnd_before : Int32
+  cwnd_after : Int32
+  ssthresh_after : Int32
+  fast_rtx_triggered : Bool
 }
 
 ///|
@@ -476,9 +485,18 @@ fn SendQueue::on_sack(
 ) -> SackOutcome {
   let acked_by_path : Array[(Bytes, Int32)] = []
   let fr_marked_paths : Array[Bytes] = []
+  let cwnd_before = self.cwnd
   if @packet.tsn_lt(sack.cum_tsn_ack, self.peer_cum_tsn_ack) ||
     !@packet.tsn_lt(sack.cum_tsn_ack, self.next_tsn) {
-    return { by_path: acked_by_path, fast_rtx_paths: fr_marked_paths, }
+    return {
+      by_path: acked_by_path,
+      fast_rtx_paths: fr_marked_paths,
+      rtt_sample: None,
+      cwnd_before,
+      cwnd_after: self.cwnd,
+      ssthresh_after: self.ssthresh,
+      fast_rtx_triggered: false,
+    }
   }
   self.peer_rwnd = sack.a_rwnd
 
@@ -759,6 +777,11 @@ fn SendQueue::on_sack(
     } else {
       []
     },
+    rtt_sample,
+    cwnd_before,
+    cwnd_after: self.cwnd,
+    ssthresh_after: self.ssthresh,
+    fast_rtx_triggered,
   }
 }
 

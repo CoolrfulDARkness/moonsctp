@@ -384,6 +384,7 @@ fn Association::hb_engine(
           if !(was is Inactive) && p.state is Inactive {
             events.push(Event::PathInactive(token_hex(p.token)))
           }
+          self.record_path_change(now_ms, p.token, was, p.state)
           // §8.3: the expired probe immediately re-transmits with the raised
           // backoff; PathState::on_hb_send re-arms the next deadline.
           self.hb_send_path(i, now_ms)
@@ -439,9 +440,24 @@ fn Association::on_heartbeat_ack(
     Some(i) => {
       let p = self.paths[i]
       let was = p.state
+      let sent_opt = p.hb_sent_ms
       p.on_hb_ack(now_ms)
       if !(was is Active) {
         events.push(Event::PathActive(token_hex(p.token)))
+      }
+      self.record_path_change(now_ms, p.token, was, p.state)
+      match sent_opt {
+        Some(sent) => {
+          let sample = if now_ms > sent { now_ms - sent } else { 0UL }
+          self.record_rto_sample(
+            now_ms,
+            sample,
+            p.srtt_ms,
+            p.rttvar_ms,
+            p.rto_ms,
+          )
+        }
+        None => ()
       }
       let j = self.hb_jitter_ms(p.token, now_ms)
       let add = if j > 0 { j.to_uint64() } else { 0UL }

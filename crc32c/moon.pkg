@@ -1,1 +1,5 @@
 // RFC 9260 §6.8 / Appendix A Castagnoli CRC-32C (polynomial 0x82F63B78 reflected)
+
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"

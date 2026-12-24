@@ -1,6 +1,6 @@
 import {
   "CoolrfulDARkness/moonsctp_udp_tunnel_example" @tunnel,
-  "moonbitlang/async",
+  "moonbitlang/core/env",
 }
 
 pkgtype(kind: "executable")

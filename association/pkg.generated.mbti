@@ -77,12 +77,18 @@ type Association
 pub fn Association::abort(Self, Bytes) -> Unit
 pub fn Association::change_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
 pub fn Association::connect(Self, UInt64) -> Array[Bytes] raise AssocError
+pub fn Association::disable_observability(Self) -> Unit
+pub fn Association::drain_observability_events(Self) -> Array[ObservabilityEvent]
+pub fn Association::enable_observability(Self, capacity? : Int32) -> Unit
 pub fn Association::handle_icmp_hint(Self, BytesView, Bool, Int32?, UInt64) -> Array[Event]
 pub fn Association::handle_packet(Self, BytesView, UInt64) -> Array[Event] raise AssocError
 pub fn Association::handle_packet_from(Self, BytesView, UInt64, Bytes) -> Array[Event] raise AssocError
 pub fn Association::matches_tcb(Self, Bytes) -> Bool
 pub fn Association::new_client(Config) -> Self raise AssocError
 pub fn Association::new_server(Config) -> Self raise AssocError
+pub fn Association::observability_dropped_events(Self) -> Int32
+pub fn Association::observability_event_count(Self) -> Int32
+pub fn Association::observability_snapshot(Self) -> ObservabilitySnapshot
 pub fn Association::path_at(Self, Int32) -> PathState?
 pub fn Association::path_count(Self) -> Int32
 pub fn Association::paths(Self) -> Array[(Bytes, String, Int32, UInt64, Int32)]
@@ -125,6 +131,15 @@ pub fn Config::default_client(UInt32, UInt32, UInt32, UInt32, num_outbound_strea
 pub fn Config::default_server(UInt32, UInt32, UInt32, UInt32, Bytes, num_outbound_streams? : UInt32, num_inbound_streams? : UInt32) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) struct CwndChangeEvent {
+  now_ms : UInt64
+  old_cwnd : Int32
+  new_cwnd : Int32
+  ssthresh : Int32
+  reason : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct DeliveredMessage {
   stream_id : UInt32
   ppid : UInt32
@@ -143,6 +158,57 @@ pub(all) enum Event {
   Restart
   PathActive(String)
   PathInactive(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ForwardTsnEvent {
+  now_ms : UInt64
+  new_cum_tsn : UInt32
+  abandoned_chunks : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ObservabilityEvent {
+  CwndChanged(CwndChangeEvent)
+  RtoSampled(RtoSampleEvent)
+  Retransmitted(RetransmitEvent)
+  ReassemblyCompleted(ReassemblyEvent)
+  ForwardTsnSent(ForwardTsnEvent)
+  PathChanged(PathChangeEvent)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ObservabilitySnapshot {
+  state : AssocState
+  cwnd : Int32
+  ssthresh : Int32
+  rto_ms : UInt64
+  srtt_ms : UInt64
+  rttvar_ms : UInt64
+  flightsize : Int32
+  peer_rwnd : UInt32
+  packets_sent : Int32
+  packets_recv : Int32
+  retransmissions : Int32
+  forward_tsn_sent : Int32
+  messages_delivered : Int32
+  rto_samples : Int32
+  last_rtt_sample_ms : UInt64?
+  cwnd_changes : Int32
+  stream_backlogs : Array[StreamBacklog]
+  reassembly : ReassemblyStats
+  path_count : Int32
+  active_paths : Int32
+  recorded_events : Int32
+  dropped_events : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PathChangeEvent {
+  now_ms : UInt64
+  token : Bytes
+  from : PathStateKind
+  to : PathStateKind
 }
 
 #derive(Eq, @debug.Debug)
@@ -191,6 +257,27 @@ pub(all) enum PathStateKind {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct ReassemblyEvent {
+  now_ms : UInt64
+  stream_id : UInt32
+  ppid : UInt32
+  unordered : Bool
+  fragments : Int32
+  bytes : Int32
+  latency_ms : UInt64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ReassemblyStats {
+  completed_messages : Int32
+  pending_fragments : Int32
+  pending_bytes : Int32
+  max_latency_ms : UInt64
+  total_latency_ms : UInt64
+  avg_latency_ms : UInt64
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum ReliabilityPolicy {
   Reliable
   MaxRetransmits(Int32)
@@ -198,9 +285,25 @@ pub(all) enum ReliabilityPolicy {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct RetransmitEvent {
+  now_ms : UInt64
+  count : Int32
+  reason : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct RoutedPacket {
   to : Bytes
   raw : Bytes
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RtoSampleEvent {
+  now_ms : UInt64
+  sample_ms : UInt64
+  srtt_ms : UInt64
+  rttvar_ms : UInt64
+  rto_ms : UInt64
 }
 
 #derive(Eq, @debug.Debug)
@@ -212,6 +315,19 @@ pub(all) struct SendOptions {
 }
 pub fn SendOptions::reliable(UInt32, ppid? : UInt32) -> Self
 pub fn SendOptions::unordered(UInt32, ppid? : UInt32, reliability? : ReliabilityPolicy) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamBacklog {
+  stream_id : UInt32
+  outbound_queued_chunks : Int32
+  outbound_queued_bytes : Int32
+  outbound_unsent_chunks : Int32
+  outbound_unsent_bytes : Int32
+  outbound_in_flight_chunks : Int32
+  outbound_in_flight_bytes : Int32
+  inbound_pending_frags : Int32
+  inbound_pending_bytes : Int32
+}
 
 // Type aliases
 

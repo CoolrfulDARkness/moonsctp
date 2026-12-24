@@ -4,6 +4,12 @@ package "CoolrfulDARkness/moonsctp/crc32c"
 // Values
 pub fn crc32c(Bytes) -> UInt32
 
+pub fn crc32c_scalar(Bytes) -> UInt32
+
+pub fn crc32c_scalar_view(BytesView) -> UInt32
+
+pub fn crc32c_slice8(Bytes) -> UInt32
+
 pub fn crc32c_view(BytesView) -> UInt32
 
 pub fn sctp_packet_checksum(BytesView) -> UInt32

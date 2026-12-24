@@ -17,15 +17,17 @@ fn make_payload(len : Int32) -> Bytes {
 }
 
 ///|
-fn establish_pair() -> (@assoc.Association, @assoc.Association) {
+fn establish_pair_with_streams(
+  streams : UInt32,
+) -> (@assoc.Association, @assoc.Association) {
   let secret = BENCH_HMAC_KEY
   let cli_cfg = @assoc.Config::default_client(
     5000U,
     5001U,
     0x11223344U,
     1000U,
-    num_outbound_streams=16U,
-    num_inbound_streams=16U,
+    num_outbound_streams=streams,
+    num_inbound_streams=streams,
   )
   let srv_cfg = @assoc.Config::default_server(
     5001U,
@@ -33,8 +35,8 @@ fn establish_pair() -> (@assoc.Association, @assoc.Association) {
     0x55667788U,
     2000U,
     secret,
-    num_outbound_streams=16U,
-    num_inbound_streams=16U,
+    num_outbound_streams=streams,
+    num_inbound_streams=streams,
   )
   let cli = try! @assoc.Association::new_client(cli_cfg)
   let srv = try! @assoc.Association::new_server(srv_cfg)
@@ -53,6 +55,11 @@ fn establish_pair() -> (@assoc.Association, @assoc.Association) {
 }
 
 ///|
+fn establish_pair() -> (@assoc.Association, @assoc.Association) {
+  establish_pair_with_streams(16U)
+}
+
+///|
 fn pump_all(
   cli : @assoc.Association,
   srv : @assoc.Association,
@@ -60,7 +67,7 @@ fn pump_all(
 ) -> Int32 {
   let mut delivered = 0
   let mut t = now_ms
-  for round = 0; round < 32; round = round + 1 {
+  for round = 0; round < 256; round = round + 1 {
     let out_c = cli.poll_outbound()
     if out_c.length() == 0 {
       break
@@ -339,5 +346,126 @@ test "12. 4 concurrent streams x 4 messages (16 msgs) multi-stream delivery" (
       now = now + 1000UL
     }
     b.keep(now)
+  })
+}
+
+///|
+test "13. Castagnoli CRC-32C 64KB (slicing-by-16)" (b : @bench.T) {
+  let data = make_payload(65536)
+  b.bench(fn() { b.keep(@crc32c.crc32c(data)) })
+}
+
+///|
+test "14. Castagnoli CRC-32C 64KB (4-slice scalar reference)" (b : @bench.T) {
+  let data = make_payload(65536)
+  b.bench(fn() { b.keep(@crc32c.crc32c_scalar(data)) })
+}
+
+///|
+test "15. 32KB message fragmentation (28 frags) reassembly + delivery" (
+  b : @bench.T,
+) {
+  let (cli, srv) = establish_pair()
+  let msg = make_payload(32768)
+  let opts = @assoc.SendOptions::reliable(0U)
+  let mut now = 2000UL
+  b.bench(fn() {
+    try! cli.send(msg, opts, now)
+    b.keep(pump_all(cli, srv, now))
+    now = now + 1000UL
+  })
+}
+
+///|
+test "16. 64KB message fragmentation (55 frags) reassembly + delivery" (
+  b : @bench.T,
+) {
+  let (cli, srv) = establish_pair()
+  let msg = make_payload(65536)
+  let opts = @assoc.SendOptions::reliable(0U)
+  let mut now = 2000UL
+  b.bench(fn() {
+    try! cli.send(msg, opts, now)
+    b.keep(pump_all(cli, srv, now))
+    now = now + 1000UL
+  })
+}
+
+///|
+test "17. 16 concurrent streams x 4 messages (64 msgs) multi-stream delivery" (
+  b : @bench.T,
+) {
+  let (cli, srv) = establish_pair_with_streams(16U)
+  let msg = make_payload(256)
+  let mut now = 2000UL
+  b.bench(fn() {
+    for round = 0; round < 4; round = round + 1 {
+      for sid = 0; sid < 16; sid = sid + 1 {
+        try! cli.send(
+          msg,
+          @assoc.SendOptions::reliable(sid.reinterpret_as_uint()),
+          now,
+        )
+      }
+      ignore(pump_all(cli, srv, now))
+      now = now + 1000UL
+    }
+    b.keep(now)
+  })
+}
+
+///|
+test "18. 64 concurrent streams x 4 messages (256 msgs) multi-stream delivery" (
+  b : @bench.T,
+) {
+  let (cli, srv) = establish_pair_with_streams(64U)
+  let msg = make_payload(256)
+  let mut now = 2000UL
+  b.bench(fn() {
+    for round = 0; round < 4; round = round + 1 {
+      for sid = 0; sid < 64; sid = sid + 1 {
+        try! cli.send(
+          msg,
+          @assoc.SendOptions::reliable(sid.reinterpret_as_uint()),
+          now,
+        )
+      }
+      ignore(pump_all(cli, srv, now))
+      now = now + 1000UL
+    }
+    b.keep(now)
+  })
+}
+
+///|
+test "19. PR-SCTP MaxRetransmits(0) drop + FORWARD_TSN unblock" (b : @bench.T) {
+  let (cli, srv) = establish_pair()
+  let drop_msg = make_payload(1200)
+  let follow_msg = make_payload(512)
+  let prsctp_opts : @assoc.SendOptions = {
+    stream_id: 0U,
+    ppid: 0U,
+    unordered: false,
+    reliability: @assoc.ReliabilityPolicy::MaxRetransmits(0),
+  }
+  let reliable_opts = @assoc.SendOptions::reliable(0U)
+  let mut now = 2000UL
+  b.bench(fn() {
+    try! cli.send(drop_msg, prsctp_opts, now)
+    // Simulate loss of the PR-SCTP message's single DATA packet.
+    let _dropped = cli.poll_outbound()
+    try! cli.send(follow_msg, reliable_opts, now + 1UL)
+    // Deliver the reliable follow-up (blocked behind the missing TSN).
+    let out = cli.poll_outbound()
+    for i = 0; i < out.length(); i = i + 1 {
+      ignore(try! srv.handle_packet(out[i][:], now + 2UL))
+    }
+    // Advance past RTO: T3 timeout abandons the PR-SCTP chunk and emits
+    // FORWARD_TSN, unblocking the reliable follow-up.
+    now = now + 2000UL
+    ignore(cli.tick(now))
+    let delivered = pump_all(cli, srv, now)
+    b.keep((delivered, cli.stats().forward_tsn_sent))
+    now = now + 1000UL
   })
 }
