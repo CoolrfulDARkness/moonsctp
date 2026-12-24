@@ -59,9 +59,10 @@ struct Association {
   // Server side: peer addresses advertised by the remembered INIT (§5.1.2
   // rules C/D), consumed when the COOKIE ECHO builds the path table.
   mut pending_peer_addrs : Array[Bytes]
-  // v0.7.0 zero-intrusion observability (opt-in event ring buffer + counters).
+  // v0.7.0 observability (protocol behavior unchanged; opt-in event ring + counters).
   mut obs_capacity : Int32
   mut obs_events : Array[ObservabilityEvent]
+  mut obs_head : Int32
   mut obs_dropped : Int32
   mut obs_rto_samples : Int32
   mut obs_last_rtt_sample_ms : UInt64?
@@ -194,6 +195,7 @@ fn assoc_build(cfg : Config, is_server : Bool) -> Association raise AssocError {
     pending_peer_addrs: [],
     obs_capacity: 0,
     obs_events: [],
+    obs_head: 0,
     obs_dropped: 0,
     obs_rto_samples: 0,
     obs_last_rtt_sample_ms: None,
@@ -803,6 +805,7 @@ fn Association::handle_cookie_echo_tcb(
               self.negotiated_in_streams,
               self.cfg.max_message_size,
               self.cfg.a_rwnd,
+              obs_enabled=self.obs_capacity > 0,
             ),
           )
         }
@@ -870,6 +873,7 @@ fn Association::handle_cookie_echo_tcb(
             self.negotiated_in_streams,
             self.cfg.max_message_size,
             self.cfg.a_rwnd,
+            obs_enabled=self.obs_capacity > 0,
           ),
         )
         self.saved_cookie = None
@@ -910,6 +914,11 @@ fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
         let batch = sq.collect_outbound(now_ms)
         self.retransmissions = self.retransmissions + batch.retransmitted
         self.record_retransmit(now_ms, batch.retransmitted, "flush")
+        let abandoned_delta = sq.abandoned_chunks - sq.reported_abandoned
+        if abandoned_delta > 0 {
+          sq.reported_abandoned = sq.abandoned_chunks
+          self.record_abandoned(now_ms, abandoned_delta, "prsctp")
+        }
         let n = batch.chunks.length()
         let mut last_data_idx = -1
         for k = 0; k < n; k = k + 1 {
@@ -925,7 +934,7 @@ fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
                 self.record_forward_tsn(
                   now_ms,
                   ft.new_cum_tsn,
-                  sq.abandoned_chunks,
+                  batch.forward_tsn_abandoned,
                 )
                 self.encode_and_queue_infallible(self.peer_vtag, [
                   batch.chunks[k],
@@ -1275,6 +1284,7 @@ fn Association::handle_packet_ex(
               self.negotiated_in_streams,
               self.cfg.max_message_size,
               self.cfg.a_rwnd,
+              obs_enabled=self.obs_capacity > 0,
             ),
           )
           self.saved_cookie = Some(ack.state_cookie)
@@ -1382,6 +1392,7 @@ fn Association::handle_packet_ex(
               self.negotiated_in_streams,
               self.cfg.max_message_size,
               self.cfg.a_rwnd,
+              obs_enabled=self.obs_capacity > 0,
             ),
           )
           // §5.1.2 rules A/C/D: the peer transport-address set = the INIT
@@ -1427,10 +1438,17 @@ fn Association::handle_packet_ex(
       }
       @packet.Chunk::Data(dc) => {
         let can_recv_data = match self.assoc_state {
-          Established | ShutdownPending | ShutdownSent => true
+          Established | ShutdownPending | ShutdownSent | ShutdownReceived =>
+            true
           _ => false
         }
         if !can_recv_data {
+          if self.assoc_state == ShutdownAckSent {
+            // RFC 9260 §9.2: in SHUTDOWN-ACK-SENT only SHUTDOWN COMPLETE is
+            // meaningful; ignore other chunks so a bundled SHUTDOWN COMPLETE
+            // can still be processed.
+            continue
+          }
           raise SecurityViolation("DATA chunk rejected before Established")
         }
         // RFC 9260 §3.3.1 / §3.3.10.9: a DATA chunk with 0 bytes of user data
@@ -1492,6 +1510,12 @@ fn Association::handle_packet_ex(
           _ => false
         }
         if !can_recv_sack {
+          if self.assoc_state == ShutdownAckSent {
+            // RFC 9260 §9.2: ignore SACK in SHUTDOWN-ACK-SENT (e.g. a delayed
+            // SACK bundled with SHUTDOWN COMPLETE) instead of aborting packet
+            // processing before the SHUTDOWN COMPLETE chunk is seen.
+            continue
+          }
           raise SecurityViolation("SACK chunk rejected in current state")
         }
         match self.send_q {
@@ -2003,7 +2027,10 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
                     sq.ssthresh,
                     "t3_timeout",
                   )
-                  self.record_retransmit(now_ms, 1, "t3_timeout")
+                  // Retransmission events are recorded by the following
+                  // flush from the actual `batch.retransmitted` count, so a
+                  // PR-SCTP abandonment (zero retransmissions) is never
+                  // reported as a retransmission.
                   // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive T3
                   // timeouts without peer response destroy the TCB. Any SACK
                   // from the peer clears the counter (chaos 12).

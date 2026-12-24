@@ -74,6 +74,11 @@ fn Association::flush_send_queue_routed(
       })
       self.retransmissions = self.retransmissions + batch.retransmitted
       self.record_retransmit(now_ms, batch.retransmitted, "flush")
+      let abandoned_delta = sq.abandoned_chunks - sq.reported_abandoned
+      if abandoned_delta > 0 {
+        sq.reported_abandoned = sq.abandoned_chunks
+        self.record_abandoned(now_ms, abandoned_delta, "prsctp")
+      }
       let n = batch.chunks.length()
       let mut last_data_idx = -1
       for k = 0; k < n; k = k + 1 {
@@ -89,7 +94,7 @@ fn Association::flush_send_queue_routed(
               self.record_forward_tsn(
                 now_ms,
                 ft.new_cum_tsn,
-                sq.abandoned_chunks,
+                batch.forward_tsn_abandoned,
               )
               self.encode_and_queue_infallible_to(dest, self.peer_vtag, [
                 batch.chunks[k],
@@ -279,7 +284,8 @@ fn Association::handle_path_t3_expiry(
     "path_t3_timeout",
   )
   self.record_path_change(now_ms, p.token, was, p.state)
-  self.record_retransmit(now_ms, 1, "path_t3_timeout")
+  // Retransmission events are recorded by the routed flush from the actual
+  // `batch.retransmitted` count (PR-SCTP abandonments emit no retransmit).
   // §9.2/§16: the consecutive-timeout ledger driving
   // Association.Max.Retrans stays association-wide.
   sq.t3_timeout_count = sq.t3_timeout_count + 1

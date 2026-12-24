@@ -8,11 +8,11 @@ import {
 }
 
 // Values
-pub fn parse_client_options(Array[String]) -> ClientOptions
+pub fn parse_client_options(Array[String]) -> ClientOptions raise CliError
 
-pub fn parse_server_options(Array[String]) -> ServerOptions
+pub fn parse_server_options(Array[String]) -> ServerOptions raise CliError
 
-pub async fn run_cli(Array[String]) -> Unit
+pub async fn run_cli(Array[String]) -> Int32
 
 pub async fn run_client(ClientOptions) -> ClientReport
 
@@ -29,6 +29,9 @@ pub async fn run_stateless_cookie_security_udp_drill() -> StatelessCookieDrillRe
 pub async fn run_timed_prsctp_udp_drill() -> TimedPrSctpReport
 
 // Errors
+pub suberror CliError {
+  InvalidArgument(String)
+}
 
 // Types and methods
 #derive(Eq, @debug.Debug)
@@ -48,14 +51,19 @@ pub(all) struct ClientOptions {
 pub(all) struct ClientReport {
   local_addr : String
   server_addr : String
+  messages_attempted : Int32
   messages_sent : Int32
+  send_failed : Int32
   messages_echoed : Int32
+  echo_duplicates : Int32
   bytes_sent : Int32
   bytes_received : Int32
   datagrams_sent : Int32
   datagrams_recv : Int32
   dropped : Int32
   delayed : Int32
+  delayed_dropped : Int32
+  recv_errors : Int32
   min_rtt_ms : UInt64
   avg_rtt_ms : UInt64
   max_rtt_ms : UInt64
@@ -94,9 +102,11 @@ pub(all) struct ServerReport {
   bytes_sent : Int32
   dropped : Int32
   delayed : Int32
+  delayed_dropped : Int32
   stateless_init_acks : Int32
   messages_received : Int32
   messages_echoed : Int32
+  echo_failed : Int32
   bytes_echoed : Int32
   graceful_shutdown : Bool
   elapsed_ms : UInt64

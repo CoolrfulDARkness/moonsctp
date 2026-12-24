@@ -84,17 +84,25 @@ fn make_client_cfg(
   remote_port : UInt32,
   local_vtag : UInt32,
   initial_tsn : UInt32,
+  streams~ : UInt32 = 4U,
   rto_initial_ms~ : UInt64 = 80UL,
 ) -> @assoc.Config {
+  let n = if streams < 1U {
+    1U
+  } else if streams > 65535U {
+    65535U
+  } else {
+    streams
+  }
   let base = @sctp.client_config(
     local_port,
     remote_port,
     local_vtag,
     initial_tsn,
-    num_outbound_streams=4U,
-    num_inbound_streams=4U,
+    num_outbound_streams=n,
+    num_inbound_streams=n,
   )
-  { ..base, rto_initial_ms, rto_max_ms: 2000UL, }
+  base.with_rto(rto_initial_ms~, rto_max_ms=2000UL)
 }
 
 ///|
@@ -106,18 +114,26 @@ fn make_server_cfg(
   local_vtag : UInt32,
   initial_tsn : UInt32,
   cookie_secret : Bytes,
+  streams~ : UInt32 = 4U,
   rto_initial_ms~ : UInt64 = 80UL,
 ) -> @assoc.Config {
+  let n = if streams < 1U {
+    1U
+  } else if streams > 65535U {
+    65535U
+  } else {
+    streams
+  }
   let base = @sctp.server_config(
     local_port,
     remote_port,
     local_vtag,
     initial_tsn,
     cookie_secret,
-    num_outbound_streams=4U,
-    num_inbound_streams=4U,
+    num_outbound_streams=n,
+    num_inbound_streams=n,
   )
-  { ..base, rto_initial_ms, rto_max_ms: 2000UL, }
+  base.with_rto(rto_initial_ms~, rto_max_ms=2000UL)
 }
 
 ///|
@@ -132,6 +148,28 @@ fn is_init_packet(raw : Bytes) -> Bool {
       if p.chunks.length() == 1 {
         match p.chunks[0] {
           @packet.Chunk::Init(_) => true
+          _ => false
+        }
+      } else {
+        false
+      }
+    None => false
+  }
+}
+
+///|
+/// Checks whether a raw wire SCTP packet starts with a `COOKIE_ECHO` chunk
+/// (the only packet that may allocate a server association). Stray UDP
+/// datagrams are dropped without creating a forged association.
+fn is_cookie_echo_packet(raw : Bytes) -> Bool {
+  let pkt : @packet.Packet? = Some(@sctp.decode_packet(raw[:])) catch {
+    _ => None
+  }
+  match pkt {
+    Some(p) =>
+      if p.chunks.length() >= 1 {
+        match p.chunks[0] {
+          @packet.Chunk::CookieEcho(_) => true
           _ => false
         }
       } else {
@@ -335,25 +373,40 @@ pub async fn run_full_rfc6951_udp_tunnel() -> UdpTunnelReport {
                     stateless_init_acks.val = stateless_init_acks.val + 1
                     s2c_count.val = s2c_count.val + 1
                     s2c_bytes.val = s2c_bytes.val + init_ack.length()
-                  } else {
+                  } else if is_cookie_echo_packet(raw) {
                     // Allocate Association ONLY upon valid COOKIE_ECHO
                     let s_cfg = make_server_cfg(
                       server_port, peer_port, 0xAABBCCDDU, 2000U, secret,
                     )
                     let srv = @sctp.new_server(s_cfg)
-                    let evs = srv.handle_packet(raw[:], now)
-                    flush_server_udp(
-                      srv, server_udp, peer, s2c_count, s2c_bytes,
-                    )
-                    for i = 0; i < evs.length(); i = i + 1 {
-                      match evs[i] {
-                        @assoc.Event::Connected => {
+                    let evs_opt : Array[@assoc.Event]? = Some(
+                      srv.handle_packet(raw[:], now),
+                    ) catch {
+                      _ => None
+                    }
+                    match evs_opt {
+                      Some(evs) => {
+                        let mut connected = false
+                        for i = 0; i < evs.length(); i = i + 1 {
+                          match evs[i] {
+                            @assoc.Event::Connected => connected = true
+                            _ => ()
+                          }
+                        }
+                        if connected {
                           assoc_opt = Some(srv)
                           peer_opt = Some(peer)
+                          flush_server_udp(
+                            srv, server_udp, peer, s2c_count, s2c_bytes,
+                          )
                         }
-                        _ => ()
                       }
+                      None => ()
                     }
+                  } else {
+                    // Stray non-INIT/non-COOKIE_ECHO datagram: drop without
+                    // allocating or locking in a forged association.
+                    ()
                   }
                 Some(srv) => {
                   let evs = srv.handle_packet(raw[:], now)
@@ -649,7 +702,7 @@ pub async fn run_stateless_cookie_security_udp_drill() -> StatelessCookieDrillRe
                 let ack = @sctp.process_stateless_init(s_cfg, raw[:], now)
                 server_udp.sendto(ack, peer)
                 stateless_init_acks.val = stateless_init_acks.val + 1
-              } else {
+              } else if is_cookie_echo_packet(raw) {
                 let candidate = @sctp.new_server(s_cfg)
                 let handled = try {
                   let evs = candidate.handle_packet(raw[:], now)
@@ -809,7 +862,7 @@ pub async fn run_timed_prsctp_udp_drill() -> TimedPrSctpReport {
                     server_udp.sendto(ack, peer)
                     s2c_count.val = s2c_count.val + 1
                     s2c_bytes.val = s2c_bytes.val + ack.length()
-                  } else {
+                  } else if is_cookie_echo_packet(raw) {
                     let s_cfg = make_server_cfg(
                       server_port,
                       peer_port,
@@ -819,11 +872,31 @@ pub async fn run_timed_prsctp_udp_drill() -> TimedPrSctpReport {
                       rto_initial_ms=400UL,
                     )
                     let srv = @sctp.new_server(s_cfg)
-                    let _ = srv.handle_packet(raw[:], now)
-                    flush_server_udp(
-                      srv, server_udp, peer, s2c_count, s2c_bytes,
-                    )
-                    assoc_opt = Some(srv)
+                    let evs_opt : Array[@assoc.Event]? = Some(
+                      srv.handle_packet(raw[:], now),
+                    ) catch {
+                      _ => None
+                    }
+                    match evs_opt {
+                      Some(evs) => {
+                        let mut connected = false
+                        for i = 0; i < evs.length(); i = i + 1 {
+                          match evs[i] {
+                            @assoc.Event::Connected => connected = true
+                            _ => ()
+                          }
+                        }
+                        if connected {
+                          assoc_opt = Some(srv)
+                          flush_server_udp(
+                            srv, server_udp, peer, s2c_count, s2c_bytes,
+                          )
+                        }
+                      }
+                      None => ()
+                    }
+                  } else {
+                    ()
                   }
                 Some(srv) => {
                   let evs = srv.handle_packet(raw[:], now)
@@ -972,16 +1045,36 @@ pub async fn run_fragmented_bidirectional_udp_drill() -> FragmentedUdpReport {
                     server_udp.sendto(ack, peer)
                     s2c_count.val = s2c_count.val + 1
                     s2c_bytes.val = s2c_bytes.val + ack.length()
-                  } else {
+                  } else if is_cookie_echo_packet(raw) {
                     let s_cfg = make_server_cfg(
                       server_port, peer_port, 0x778899AAU, 7000U, secret,
                     )
                     let srv = @sctp.new_server(s_cfg)
-                    let _ = srv.handle_packet(raw[:], now)
-                    flush_server_udp(
-                      srv, server_udp, peer, s2c_count, s2c_bytes,
-                    )
-                    assoc_opt = Some(srv)
+                    let evs_opt : Array[@assoc.Event]? = Some(
+                      srv.handle_packet(raw[:], now),
+                    ) catch {
+                      _ => None
+                    }
+                    match evs_opt {
+                      Some(evs) => {
+                        let mut connected = false
+                        for i = 0; i < evs.length(); i = i + 1 {
+                          match evs[i] {
+                            @assoc.Event::Connected => connected = true
+                            _ => ()
+                          }
+                        }
+                        if connected {
+                          assoc_opt = Some(srv)
+                          flush_server_udp(
+                            srv, server_udp, peer, s2c_count, s2c_bytes,
+                          )
+                        }
+                      }
+                      None => ()
+                    }
+                  } else {
+                    ()
                   }
                 Some(srv) => {
                   let evs = srv.handle_packet(raw[:], now)

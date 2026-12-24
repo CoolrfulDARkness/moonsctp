@@ -197,8 +197,11 @@ pub suberror AssocError {
 ///   behavior is identical to v0.4.0.
 /// - `hb_interval_ms`: HB.interval (§8.3) for the per-path heartbeat engine.
 /// - `path_max_retrans`: Path.Max.Retrans (§8.2) per-path error threshold.
-#derive(Debug, Eq)
-pub(all) struct Config {
+/// Fields are private so the HMAC `cookie_secret` cannot be read or mutated
+/// by downstream packages. Use the constructors and `with_*` builders below
+/// to derive a modified configuration.
+#derive(Eq)
+struct Config {
   local_port : UInt32
   remote_port : UInt32
   local_vtag : UInt32
@@ -218,6 +221,300 @@ pub(all) struct Config {
   local_addresses : Array[Bytes]
   hb_interval_ms : UInt64
   path_max_retrans : Int32
+} ///|
+/// Redacting `Debug` implementation: the HMAC cookie secret is never printed.
+
+///|
+pub impl Debug for Config with fn to_repr(self) {
+  @debug.Repr::record({
+    "local_port": @debug.Repr::integer(self.local_port.to_string()),
+    "remote_port": @debug.Repr::integer(self.remote_port.to_string()),
+    "local_vtag": @debug.Repr::integer(self.local_vtag.to_string()),
+    "initial_tsn": @debug.Repr::integer(self.initial_tsn.to_string()),
+    "num_outbound_streams": @debug.Repr::integer(
+      self.num_outbound_streams.to_string(),
+    ),
+    "num_inbound_streams": @debug.Repr::integer(
+      self.num_inbound_streams.to_string(),
+    ),
+    "a_rwnd": @debug.Repr::integer(self.a_rwnd.to_string()),
+    "max_payload_size": @debug.Repr::integer(self.max_payload_size.to_string()),
+    "cookie_secret": @debug.Repr::string(
+      "<redacted:" + self.cookie_secret.length().to_string() + " bytes>",
+    ),
+    "cookie_lifetime_ms": @debug.Repr::integer(
+      self.cookie_lifetime_ms.to_string(),
+    ),
+    "rto_initial_ms": @debug.Repr::integer(self.rto_initial_ms.to_string()),
+    "rto_min_ms": @debug.Repr::integer(self.rto_min_ms.to_string()),
+    "rto_max_ms": @debug.Repr::integer(self.rto_max_ms.to_string()),
+    "max_init_retransmits": @debug.Repr::integer(
+      self.max_init_retransmits.to_string(),
+    ),
+    "assoc_max_retransmits": @debug.Repr::integer(
+      self.assoc_max_retransmits.to_string(),
+    ),
+    "max_message_size": @debug.Repr::integer(self.max_message_size.to_string()),
+    "local_addresses": @debug.Repr::array(
+      self.local_addresses.map(a => {
+        @debug.Repr::string("<" + a.length().to_string() + " bytes>")
+      }),
+    ),
+    "hb_interval_ms": @debug.Repr::integer(self.hb_interval_ms.to_string()),
+    "path_max_retrans": @debug.Repr::integer(self.path_max_retrans.to_string()),
+  })
+}
+
+///|
+/// Read-only accessors for non-secret configuration fields.
+pub fn Config::local_port(self : Config) -> UInt32 {
+  self.local_port
+}
+
+///|
+pub fn Config::remote_port(self : Config) -> UInt32 {
+  self.remote_port
+}
+
+///|
+pub fn Config::local_vtag(self : Config) -> UInt32 {
+  self.local_vtag
+}
+
+///|
+pub fn Config::initial_tsn(self : Config) -> UInt32 {
+  self.initial_tsn
+}
+
+///|
+pub fn Config::num_outbound_streams(self : Config) -> UInt32 {
+  self.num_outbound_streams
+}
+
+///|
+pub fn Config::num_inbound_streams(self : Config) -> UInt32 {
+  self.num_inbound_streams
+}
+
+///|
+pub fn Config::a_rwnd(self : Config) -> UInt32 {
+  self.a_rwnd
+}
+
+///|
+pub fn Config::max_payload_size(self : Config) -> Int32 {
+  self.max_payload_size
+}
+
+///|
+pub fn Config::max_message_size(self : Config) -> Int32 {
+  self.max_message_size
+}
+
+///|
+pub fn Config::cookie_lifetime_ms(self : Config) -> UInt64 {
+  self.cookie_lifetime_ms
+}
+
+///|
+pub fn Config::rto_initial_ms(self : Config) -> UInt64 {
+  self.rto_initial_ms
+}
+
+///|
+pub fn Config::rto_min_ms(self : Config) -> UInt64 {
+  self.rto_min_ms
+}
+
+///|
+pub fn Config::rto_max_ms(self : Config) -> UInt64 {
+  self.rto_max_ms
+}
+
+///|
+pub fn Config::max_init_retransmits(self : Config) -> Int32 {
+  self.max_init_retransmits
+}
+
+///|
+pub fn Config::assoc_max_retransmits(self : Config) -> Int32 {
+  self.assoc_max_retransmits
+}
+
+///|
+pub fn Config::local_addresses(self : Config) -> Array[Bytes] {
+  self.local_addresses.copy()
+}
+
+///|
+pub fn Config::hb_interval_ms(self : Config) -> UInt64 {
+  self.hb_interval_ms
+}
+
+///|
+pub fn Config::path_max_retrans(self : Config) -> Int32 {
+  self.path_max_retrans
+}
+
+///|
+/// Returns a copy with the RTO bounds updated (unspecified bounds unchanged).
+pub fn Config::with_rto(
+  self : Config,
+  rto_initial_ms? : UInt64,
+  rto_min_ms? : UInt64,
+  rto_max_ms? : UInt64,
+) -> Config {
+  {
+    ..self,
+    rto_initial_ms: match rto_initial_ms {
+      Some(v) => v
+      None => self.rto_initial_ms
+    },
+    rto_min_ms: match rto_min_ms {
+      Some(v) => v
+      None => self.rto_min_ms
+    },
+    rto_max_ms: match rto_max_ms {
+      Some(v) => v
+      None => self.rto_max_ms
+    },
+  }
+}
+
+///|
+/// Returns a copy with the port / Verification Tag / initial TSN identity
+/// fields updated (unspecified fields unchanged).
+pub fn Config::with_identity(
+  self : Config,
+  local_port? : UInt32,
+  remote_port? : UInt32,
+  local_vtag? : UInt32,
+  initial_tsn? : UInt32,
+) -> Config {
+  {
+    ..self,
+    local_port: match local_port {
+      Some(v) => v
+      None => self.local_port
+    },
+    remote_port: match remote_port {
+      Some(v) => v
+      None => self.remote_port
+    },
+    local_vtag: match local_vtag {
+      Some(v) => v
+      None => self.local_vtag
+    },
+    initial_tsn: match initial_tsn {
+      Some(v) => v
+      None => self.initial_tsn
+    },
+  }
+}
+
+///|
+/// Returns a copy with the negotiated stream counts updated.
+pub fn Config::with_streams(
+  self : Config,
+  num_outbound_streams? : UInt32,
+  num_inbound_streams? : UInt32,
+) -> Config {
+  {
+    ..self,
+    num_outbound_streams: match num_outbound_streams {
+      Some(v) => v
+      None => self.num_outbound_streams
+    },
+    num_inbound_streams: match num_inbound_streams {
+      Some(v) => v
+      None => self.num_inbound_streams
+    },
+  }
+}
+
+///|
+/// Returns a copy with the local transport addresses replaced.
+pub fn Config::with_local_addresses(
+  self : Config,
+  local_addresses : Array[Bytes],
+) -> Config {
+  { ..self, local_addresses: local_addresses.copy(), }
+}
+
+///|
+/// Returns a copy with the heartbeat interval updated.
+pub fn Config::with_hb_interval_ms(
+  self : Config,
+  hb_interval_ms : UInt64,
+) -> Config {
+  { ..self, hb_interval_ms, }
+}
+
+///|
+/// Returns a copy with the maximum DATA chunk payload size updated.
+pub fn Config::with_max_payload_size(
+  self : Config,
+  max_payload_size : Int32,
+) -> Config {
+  { ..self, max_payload_size, }
+}
+
+///|
+/// Returns a copy with the maximum user-message size updated.
+pub fn Config::with_max_message_size(
+  self : Config,
+  max_message_size : Int32,
+) -> Config {
+  { ..self, max_message_size, }
+}
+
+///|
+/// Returns a copy with the advertised receive window updated.
+pub fn Config::with_a_rwnd(self : Config, a_rwnd : UInt32) -> Config {
+  { ..self, a_rwnd, }
+}
+
+///|
+/// Returns a copy with the server state-cookie lifetime updated.
+pub fn Config::with_cookie_lifetime_ms(
+  self : Config,
+  cookie_lifetime_ms : UInt64,
+) -> Config {
+  { ..self, cookie_lifetime_ms, }
+}
+
+///|
+/// Returns a copy with the HMAC cookie secret replaced.
+pub fn Config::with_cookie_secret(
+  self : Config,
+  cookie_secret : Bytes,
+) -> Config {
+  { ..self, cookie_secret, }
+}
+
+///|
+/// Returns a copy with the retransmission limits updated.
+pub fn Config::with_retransmit_limits(
+  self : Config,
+  max_init_retransmits? : Int32,
+  assoc_max_retransmits? : Int32,
+  path_max_retrans? : Int32,
+) -> Config {
+  {
+    ..self,
+    max_init_retransmits: match max_init_retransmits {
+      Some(v) => v
+      None => self.max_init_retransmits
+    },
+    assoc_max_retransmits: match assoc_max_retransmits {
+      Some(v) => v
+      None => self.assoc_max_retransmits
+    },
+    path_max_retrans: match path_max_retrans {
+      Some(v) => v
+      None => self.path_max_retrans
+    },
+  }
 }
 
 ///|

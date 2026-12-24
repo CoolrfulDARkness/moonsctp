@@ -259,9 +259,39 @@ test "recv_queue: oversized payload and receive-buffer limits raise without pani
 }
 
 ///|
+test "recv_queue: obs_enabled gates observation allocation and single-frag latency" {
+  let rt_off = RecvTracker::new(1000U, 2U, 65536, 65536U)
+  let single = rq_data(1000U, 0U, 0U, false, true, true, rq_payload(16, 0))
+  let msgs = rt_off.on_data(single, 100UL) catch { _ => [] }
+  assert_eq(msgs.length(), 1)
+  assert_eq(rt_off.reassembly_completed, 1)
+  assert_eq(rt_off.reassembly_latency_samples, 0)
+  assert_eq(rt_off.reassembly_total_latency_ms, 0UL)
+  assert_eq(rt_off.pending_observations.length(), 0)
+
+  let rt_on = RecvTracker::new(1000U, 2U, 65536, 65536U, obs_enabled=true)
+  let f0 = rq_data(1000U, 0U, 0U, false, true, false, rq_payload(10, 0))
+  let f1 = rq_data(1001U, 0U, 0U, false, false, true, rq_payload(10, 1))
+  ignore(rt_on.on_data(f0, 100UL) catch { _ => [] })
+  let delivered = rt_on.on_data(f1, 120UL) catch { _ => [] }
+  assert_eq(delivered.length(), 1)
+  assert_eq(rt_on.reassembly_completed, 1)
+  assert_eq(rt_on.reassembly_latency_samples, 1)
+  assert_eq(rt_on.reassembly_total_latency_ms, 20UL)
+  assert_eq(rt_on.pending_observations.length(), 1)
+  let obs = rt_on.take_observations()
+  assert_eq(obs.length(), 1)
+  assert_eq(obs[0].fragments, 2)
+  assert_eq(obs[0].latency_ms, 20UL)
+  assert_eq(rt_on.pending_observations.length(), 0)
+}
+
+///|
 test "recv_queue: deterministic seeded fuzz keeps SACK and buffer invariants" {
   let mut seed = 0x5EED1234U
   let rt = RecvTracker::new(1000U, 4U, 65536, 65536U)
+  let mut too_large = 0
+  let mut unexpected_errors = 0
   for round = 0; round < 6000; round = round + 1 {
     seed = rq_next_u32(seed)
     let tsn = 995U + seed % 220U
@@ -286,7 +316,18 @@ test "recv_queue: deterministic seeded fuzz keeps SACK and buffer invariants" {
       ending,
       rq_payload(len, round),
     )
-    ignore(rt.on_data(chunk, round.to_uint64()) catch { _ => [] })
+    ignore(
+      rt.on_data(chunk, round.to_uint64()) catch {
+        MessageTooLarge(_) => {
+          too_large = too_large + 1
+          []
+        }
+        _ => {
+          unexpected_errors = unexpected_errors + 1
+          []
+        }
+      },
+    )
     if round % 97 == 0 {
       seed = rq_next_u32(seed)
       let new_cum = 995U + seed % 220U
@@ -310,6 +351,27 @@ test "recv_queue: deterministic seeded fuzz keeps SACK and buffer invariants" {
       assert_true(b.end <= 65535U)
     }
     assert_true(rt.buffered_bytes >= 0)
+    let mut expected_buffered = 0
+    for sid = 0; sid < rt.streams.length(); sid = sid + 1 {
+      let st = rt.streams[sid]
+      let mut unordered_bytes = 0
+      for i = 0; i < st.pending_unordered.length(); i = i + 1 {
+        unordered_bytes = unordered_bytes +
+          st.pending_unordered[i].payload.length()
+      }
+      assert_eq(st.unordered_bytes, unordered_bytes)
+      expected_buffered = expected_buffered + unordered_bytes
+      for i = 0; i < st.pending_ordered.length(); i = i + 1 {
+        let slot = st.pending_ordered[i]
+        let mut slot_bytes = 0
+        for j = 0; j < slot.frags.length(); j = j + 1 {
+          slot_bytes = slot_bytes + slot.frags[j].payload.length()
+        }
+        assert_eq(slot.total_bytes, slot_bytes)
+        expected_buffered = expected_buffered + slot_bytes
+      }
+    }
+    assert_eq(rt.buffered_bytes, expected_buffered)
     for i = 0; i + 1 < rt.out_of_order_tsns.length(); i = i + 1 {
       assert_true(
         @packet.tsn_lt(rt.out_of_order_tsns[i], rt.out_of_order_tsns[i + 1]),
@@ -324,4 +386,6 @@ test "recv_queue: deterministic seeded fuzz keeps SACK and buffer invariants" {
       assert_true(st.unordered_bytes >= 0)
     }
   }
+  assert_eq(unexpected_errors, 0)
+  assert_true(too_large >= 0)
 }
