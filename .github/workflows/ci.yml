@@ -252,6 +252,7 @@ jobs:
         shell: bash
         working-directory: examples/udp_tunnel
         run: |
+          moon update
           moon check --target native -d .
           moon test --target native -d .
 
