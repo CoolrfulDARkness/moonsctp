@@ -59,6 +59,14 @@ struct Association {
   // Server side: peer addresses advertised by the remembered INIT (§5.1.2
   // rules C/D), consumed when the COOKIE ECHO builds the path table.
   mut pending_peer_addrs : Array[Bytes]
+  // v0.7.0 observability (protocol behavior unchanged; opt-in event ring + counters).
+  mut obs_capacity : Int32
+  mut obs_events : Array[ObservabilityEvent]
+  mut obs_head : Int32
+  mut obs_dropped : Int32
+  mut obs_rto_samples : Int32
+  mut obs_last_rtt_sample_ms : UInt64?
+  mut obs_cwnd_changes : Int32
 }
 
 ///|
@@ -185,6 +193,13 @@ fn assoc_build(cfg : Config, is_server : Bool) -> Association raise AssocError {
     hb_counter: 1UL,
     hb_outstanding: [],
     pending_peer_addrs: [],
+    obs_capacity: 0,
+    obs_events: [],
+    obs_head: 0,
+    obs_dropped: 0,
+    obs_rto_samples: 0,
+    obs_last_rtt_sample_ms: None,
+    obs_cwnd_changes: 0,
   }
 }
 
@@ -790,6 +805,7 @@ fn Association::handle_cookie_echo_tcb(
               self.negotiated_in_streams,
               self.cfg.max_message_size,
               self.cfg.a_rwnd,
+              obs_enabled=self.obs_capacity > 0,
             ),
           )
         }
@@ -857,6 +873,7 @@ fn Association::handle_cookie_echo_tcb(
             self.negotiated_in_streams,
             self.cfg.max_message_size,
             self.cfg.a_rwnd,
+            obs_enabled=self.obs_capacity > 0,
           ),
         )
         self.saved_cookie = None
@@ -896,6 +913,12 @@ fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
         // Single-path degenerate mode: the untouched v0.4.0 engine.
         let batch = sq.collect_outbound(now_ms)
         self.retransmissions = self.retransmissions + batch.retransmitted
+        self.record_retransmit(now_ms, batch.retransmitted, "flush")
+        let abandoned_delta = sq.abandoned_chunks - sq.reported_abandoned
+        if abandoned_delta > 0 {
+          sq.reported_abandoned = sq.abandoned_chunks
+          self.record_abandoned(now_ms, abandoned_delta, "prsctp")
+        }
         let n = batch.chunks.length()
         let mut last_data_idx = -1
         for k = 0; k < n; k = k + 1 {
@@ -905,9 +928,14 @@ fn Association::flush_send_queue(self : Association, now_ms : UInt64) -> Unit {
         }
         for k = 0; k < n; k = k + 1 {
           match batch.chunks[k] {
-            @packet.Chunk::ForwardTsn(_) =>
+            @packet.Chunk::ForwardTsn(ft) =>
               if self.peer_forward_tsn {
                 self.forward_tsn_sent = self.forward_tsn_sent + 1
+                self.record_forward_tsn(
+                  now_ms,
+                  ft.new_cum_tsn,
+                  batch.forward_tsn_abandoned,
+                )
                 self.encode_and_queue_infallible(self.peer_vtag, [
                   batch.chunks[k],
                 ])
@@ -1256,6 +1284,7 @@ fn Association::handle_packet_ex(
               self.negotiated_in_streams,
               self.cfg.max_message_size,
               self.cfg.a_rwnd,
+              obs_enabled=self.obs_capacity > 0,
             ),
           )
           self.saved_cookie = Some(ack.state_cookie)
@@ -1363,6 +1392,7 @@ fn Association::handle_packet_ex(
               self.negotiated_in_streams,
               self.cfg.max_message_size,
               self.cfg.a_rwnd,
+              obs_enabled=self.obs_capacity > 0,
             ),
           )
           // §5.1.2 rules A/C/D: the peer transport-address set = the INIT
@@ -1408,10 +1438,17 @@ fn Association::handle_packet_ex(
       }
       @packet.Chunk::Data(dc) => {
         let can_recv_data = match self.assoc_state {
-          Established | ShutdownPending | ShutdownSent => true
+          Established | ShutdownPending | ShutdownSent | ShutdownReceived =>
+            true
           _ => false
         }
         if !can_recv_data {
+          if self.assoc_state == ShutdownAckSent {
+            // RFC 9260 §9.2: in SHUTDOWN-ACK-SENT only SHUTDOWN COMPLETE is
+            // meaningful; ignore other chunks so a bundled SHUTDOWN COMPLETE
+            // can still be processed.
+            continue
+          }
           raise SecurityViolation("DATA chunk rejected before Established")
         }
         // RFC 9260 §3.3.1 / §3.3.10.9: a DATA chunk with 0 bytes of user data
@@ -1455,7 +1492,8 @@ fn Association::handle_packet_ex(
               })
               need_sack = true
             } else {
-              let msgs = rt.on_data(dc)
+              let msgs = rt.on_data(dc, now_ms)
+              self.drain_reassembly_observations(now_ms)
               for k = 0; k < msgs.length(); k = k + 1 {
                 self.messages_delivered = self.messages_delivered + 1
                 events.push(Event::Message(msgs[k]))
@@ -1472,16 +1510,44 @@ fn Association::handle_packet_ex(
           _ => false
         }
         if !can_recv_sack {
+          if self.assoc_state == ShutdownAckSent {
+            // RFC 9260 §9.2: ignore SACK in SHUTDOWN-ACK-SENT (e.g. a delayed
+            // SACK bundled with SHUTDOWN COMPLETE) instead of aborting packet
+            // processing before the SHUTDOWN COMPLETE chunk is seen.
+            continue
+          }
           raise SecurityViolation("SACK chunk rejected in current state")
         }
         match self.send_q {
           Some(sq) => {
             let outcome = sq.on_sack(sack, now_ms)
+            self.record_cwnd_change(
+              now_ms,
+              outcome.cwnd_before,
+              outcome.cwnd_after,
+              outcome.ssthresh_after,
+              if outcome.fast_rtx_triggered {
+                "fast_retransmit"
+              } else {
+                "sack"
+              },
+            )
+            match outcome.rtt_sample {
+              Some(sample) =>
+                self.record_rto_sample(
+                  now_ms,
+                  sample,
+                  sq.srtt_ms,
+                  sq.rttvar_ms,
+                  sq.rto_ms,
+                )
+              None => ()
+            }
             if self.multihomed() {
               // Phase-B step 3 (§7.2/§14.3): acknowledgements update the
               // congestion state of the paths the chunks were originally
               // sent to; the §7.2.4 FR window cut applies per destination.
-              self.apply_sack_outcome(sq, outcome)
+              self.apply_sack_outcome(sq, outcome, now_ms)
             }
           }
           None => ()
@@ -1503,7 +1569,8 @@ fn Association::handle_packet_ex(
         }
         match self.recv_t {
           Some(rt) => {
-            let msgs = rt.on_forward_tsn(ft)
+            let msgs = rt.on_forward_tsn(ft, now_ms)
+            self.drain_reassembly_observations(now_ms)
             for k = 0; k < msgs.length(); k = k + 1 {
               self.messages_delivered = self.messages_delivered + 1
               events.push(Event::Message(msgs[k]))
@@ -1537,10 +1604,19 @@ fn Association::handle_packet_ex(
               Some(sq) => {
                 let outcome = sq.ack_up_to(peer_cum_tsn)
                 if self.multihomed() {
-                  self.apply_sack_outcome(sq, {
-                    by_path: outcome,
-                    fast_rtx_paths: [],
-                  })
+                  self.apply_sack_outcome(
+                    sq,
+                    {
+                      by_path: outcome,
+                      fast_rtx_paths: [],
+                      rtt_sample: None,
+                      cwnd_before: sq.cwnd,
+                      cwnd_after: sq.cwnd,
+                      ssthresh_after: sq.ssthresh,
+                      fast_rtx_triggered: false,
+                    },
+                    now_ms,
+                  )
                 }
               }
               None => ()
@@ -1555,10 +1631,19 @@ fn Association::handle_packet_ex(
               Some(sq) => {
                 let outcome = sq.ack_up_to(peer_cum_tsn)
                 if self.multihomed() {
-                  self.apply_sack_outcome(sq, {
-                    by_path: outcome,
-                    fast_rtx_paths: [],
-                  })
+                  self.apply_sack_outcome(
+                    sq,
+                    {
+                      by_path: outcome,
+                      fast_rtx_paths: [],
+                      rtt_sample: None,
+                      cwnd_before: sq.cwnd,
+                      cwnd_after: sq.cwnd,
+                      ssthresh_after: sq.ssthresh,
+                      fast_rtx_triggered: false,
+                    },
+                    now_ms,
+                  )
                 }
               }
               None => ()
@@ -1574,10 +1659,19 @@ fn Association::handle_packet_ex(
               Some(sq) => {
                 let outcome = sq.ack_up_to(peer_cum_tsn)
                 if self.multihomed() {
-                  self.apply_sack_outcome(sq, {
-                    by_path: outcome,
-                    fast_rtx_paths: [],
-                  })
+                  self.apply_sack_outcome(
+                    sq,
+                    {
+                      by_path: outcome,
+                      fast_rtx_paths: [],
+                      rtt_sample: None,
+                      cwnd_before: sq.cwnd,
+                      cwnd_after: sq.cwnd,
+                      ssthresh_after: sq.ssthresh,
+                      fast_rtx_triggered: false,
+                    },
+                    now_ms,
+                  )
                 }
               }
               None => ()
@@ -1848,6 +1942,7 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
             }
             self.t1_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
             self.retransmissions = self.retransmissions + 1
+            self.record_retransmit(now_ms, 1, "t1_init")
             let pkt = self.make_init_packet()
             self.encode_and_queue_infallible(pkt.verification_tag, pkt.chunks)
           }
@@ -1875,6 +1970,7 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
             match self.saved_cookie {
               Some(ck) => {
                 self.retransmissions = self.retransmissions + 1
+                self.record_retransmit(now_ms, 1, "t1_cookie")
                 self.encode_and_queue_infallible(self.peer_vtag, [
                   @packet.Chunk::CookieEcho(ck),
                 ])
@@ -1922,7 +2018,19 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
             match sq.t3_deadline_ms {
               Some(deadline) =>
                 if now_ms >= deadline {
+                  let old_cwnd = sq.cwnd
                   sq.on_t3_timeout(now_ms)
+                  self.record_cwnd_change(
+                    now_ms,
+                    old_cwnd,
+                    sq.cwnd,
+                    sq.ssthresh,
+                    "t3_timeout",
+                  )
+                  // Retransmission events are recorded by the following
+                  // flush from the actual `batch.retransmitted` count, so a
+                  // PR-SCTP abandonment (zero retransmissions) is never
+                  // reported as a retransmission.
                   // RFC 9260 §9.2/§16 Association.Max.Retrans: consecutive T3
                   // timeouts without peer response destroy the TCB. Any SACK
                   // from the peer clears the counter (chaos 12).
@@ -1965,6 +2073,7 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
             }
             self.t2_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
             self.retransmissions = self.retransmissions + 1
+            self.record_retransmit(now_ms, 1, "t2_shutdown")
             let cum_tsn = match self.recv_t {
               Some(rt) => rt.cum_tsn
               None => 0U

@@ -1,23 +1,76 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "CoolrfulDARkness/moonsctp_udp_tunnel_example"
 
 import {
   "CoolrfulDARkness/moonsctp/association",
+  "moonbitlang/async/socket",
   "moonbitlang/core/debug",
 }
 
 // Values
+pub fn parse_client_options(Array[String]) -> ClientOptions raise CliError
+
+pub fn parse_server_options(Array[String]) -> ServerOptions raise CliError
+
+pub async fn run_cli(Array[String]) -> Int32
+
+pub async fn run_client(ClientOptions) -> ClientReport
+
+pub async fn run_demo() -> Unit
+
 pub async fn run_fragmented_bidirectional_udp_drill() -> FragmentedUdpReport
 
 pub async fn run_full_rfc6951_udp_tunnel() -> UdpTunnelReport
+
+pub async fn run_server_with_socket(@socket.UdpServer, ServerOptions) -> ServerReport
 
 pub async fn run_stateless_cookie_security_udp_drill() -> StatelessCookieDrillReport
 
 pub async fn run_timed_prsctp_udp_drill() -> TimedPrSctpReport
 
 // Errors
+pub suberror CliError {
+  InvalidArgument(String)
+}
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ClientOptions {
+  connect_addr : String
+  messages : Int32
+  message_size : Int32
+  streams : UInt32
+  loss_pct : Int32
+  jitter_ms : Int32
+  seed : UInt32
+  timeout_ms : Int32
+  verbose : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ClientReport {
+  local_addr : String
+  server_addr : String
+  messages_attempted : Int32
+  messages_sent : Int32
+  send_failed : Int32
+  messages_echoed : Int32
+  echo_duplicates : Int32
+  bytes_sent : Int32
+  bytes_received : Int32
+  datagrams_sent : Int32
+  datagrams_recv : Int32
+  dropped : Int32
+  delayed : Int32
+  delayed_dropped : Int32
+  recv_errors : Int32
+  min_rtt_ms : UInt64
+  avg_rtt_ms : UInt64
+  max_rtt_ms : UInt64
+  graceful_shutdown : Bool
+  elapsed_ms : UInt64
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct FragmentedUdpReport {
   server_received_len : Int32
@@ -26,6 +79,37 @@ pub(all) struct FragmentedUdpReport {
   client_payload_match : Bool
   udp_datagrams_c2s : Int32
   udp_datagrams_s2c : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ServerOptions {
+  listen_addr : String
+  loss_pct : Int32
+  jitter_ms : Int32
+  seed : UInt32
+  duration_ms : Int32
+  streams : UInt32
+  verbose : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ServerReport {
+  listen_addr : String
+  peer_addr : String
+  datagrams_recv : Int32
+  datagrams_sent : Int32
+  bytes_recv : Int32
+  bytes_sent : Int32
+  dropped : Int32
+  delayed : Int32
+  delayed_dropped : Int32
+  stateless_init_acks : Int32
+  messages_received : Int32
+  messages_echoed : Int32
+  echo_failed : Int32
+  bytes_echoed : Int32
+  graceful_shutdown : Bool
+  elapsed_ms : UInt64
 }
 
 #derive(Eq, @debug.Debug)

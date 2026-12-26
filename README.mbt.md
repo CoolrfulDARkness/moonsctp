@@ -4,16 +4,17 @@
 
 > **「零 C/FFI」的准确表述**：项目源码零 C/FFI 绑定（不含 FFI 声明、不链接任何第三方 C 库）；native 产物仅链接 MoonBit 工具链自带的标准 runtime（含 socket/iocp 等运行时源）。
 
-> MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（4 路切片查表）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧 + RFC 9260 多宿主多路径管理与故障切换** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
+> MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（16 路切片查表，8/4/1 路尾部与 4 路标量参考）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧 + RFC 9260 多宿主多路径管理与故障切换** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
 
-> **当前发布版本：`v0.6.1`（红队安全与 RFC 9260/8832 符合性全面加固，基于 `v0.6.0` WebRTC DataChannel DCEP + Go `pion/sctp` 实时双向互操作）**——修复 OOTB 0-chunk 越界防线、`COOKIE_ECHO` / `SHUTDOWN_COMPLETE(T=1)` 捆绑与 `vtag=0` 认证闭环、RFC 8832 §6 `Connecting` 态强制有序与 DTLS 流奇偶校验、PR-SCTP `flightsize` 守恒、RFC 9260 §3.3.1 `28B` PMDCS 报头开销（`DEFAULT_AM_DCS=1472`）及 0-byte DATA `ABORT(Cause 9)`，全仓测试 **145 项**。
+> **当前开发版本：`v0.7.0`（MoonBit 1.0.0-rc3 迁移 + CRC-32C 16 路切片加速 + 可观测性快照/事件 + RFC 6951 双进程 UDP CLI + 属性/模糊测试 + 红队审计修复）**——修复红队报告全部 P1/P2/P3 与迁移报告 P2-2：`--streams` 透传与 `messages_sent` 语义、杂散 UDP 包不再锁死 server、Windows 无 server 时遵守 `--timeout`、重传事件去重与 PR-SCTP `Abandoned` 事件、`FORWARD_TSN` 增量、多宿主逐路径快照、jitter 排空窗口与 `SHUTDOWN-ACK-SENT` 捆绑块处理、基准/文档可复现性、`Config.cookie_secret` 私有化与脱敏 `Debug`。根包测试 **177 项**（三端），`examples/udp_tunnel` Native 测试 **12 项**。
 
+- **v0.7.0 ABI 说明**：`association.Config` 由 `pub(all) struct` 收紧为抽象 `type Config`（字段私有，`cookie_secret` 不再可读；新增 `with_*` builder 与非敏感 getter，`Debug` 输出脱敏）；`ObservabilitySnapshot.paths`、`ReassemblyStats.latency_samples`、`ObservabilityEvent::Abandoned`、`PathSnapshot`、`AbandonEvent` 为公开 ABI 增量；既有 pub 方法/函数无删除或改签，`Config` 字段不再公开（有意的封装收紧）。
 - **在线零安装交互实验室（GitHub Pages）**：<https://coolrfuldarkness.github.io/moonsctp/>
   - 实时在浏览器本地运行编译自纯 MoonBit 的 `web_api` 状态机：调节丢包率与乱序开关对比 **4-Stream SCTP vs 单流 HOL 阻塞**、实测 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**、一键演练 **5 类红队安全攻防 + 基线对照（6 模式全量）与线级报文 Hex 检视**。
 - **安装使用（mooncakes.io）**：
   ```bash
-  moon add CoolrfulDARkness/moonsctp        # 最新版（当前 v0.6.1）
-  moon add CoolrfulDARkness/moonsctp@0.6.1  # 显式固定版本
+  moon add CoolrfulDARkness/moonsctp        # 最新版（当前 v0.7.0）
+  moon add CoolrfulDARkness/moonsctp@0.7.0  # 显式固定版本
   ```
 
 ---
@@ -21,7 +22,7 @@
 ## 核心特性
 
 - **源码零外部依赖、零 FFI 绑定、零 `unsafe`、纯 Sans-I/O**：状态机仅消费/产出 `Bytes` 报文与显式 `now_ms : UInt64` 时钟，不耦合任何 OS Socket 或线程模型，无缝适配 `moonbitlang/async`、Wasm 浏览器、边缘网关与确定性仿真测试。（native 产物仅链接 MoonBit 工具链自带标准 runtime，见上方措辞说明。）
-- **高速 4 路切片查表 Castagnoli CRC-32C（`crc32c`）**：严格遵循 RFC 9260 §6.8 / Appendix A 小端校验和，Native 端吞吐高达 **875 MB/s**，Wasm 端 **652 MB/s**。
+- **高速 16 路切片查表 Castagnoli CRC-32C（`crc32c`）**：严格遵循 RFC 9260 §6.8 / Appendix A 小端校验和，默认 16 路切片主循环 + 8/4/1 字节尾部，保留 8 路切片对照与 4 路标量参考实现；三端多轮实测见下方基准表。
 - **无状态抗 SYN Flood 4-Way Cookie 握手（`cookie`）**：`process_stateless_init` 在收到合法 `COOKIE_ECHO` 前**零会话内存分配**，76 字节 format-v2 状态 Cookie（含 RFC 9260 §5.2.2 Tie-Tags，64B v1 向后兼容）由纯 MoonBit HMAC-SHA256 保护、恒定时间验 MAC 并强制过期与防重放校验。
 - **全部 14 类 Chunk 精确线级编解码（`packet`）**：覆盖 `DATA`, `INIT`（含 `0xC000` Forward-TSN TLV）, `INIT_ACK`（含 `0x0007` Cookie TLV）, `SACK`, `HEARTBEAT`, `HEARTBEAT_ACK`, `ABORT`, `SHUTDOWN`, `SHUTDOWN_ACK`, `ERROR`, `COOKIE_ECHO`, `COOKIE_ACK`, `SHUTDOWN_COMPLETE` 与 `FORWARD_TSN`（`0xC0`），完整实现 RFC 9260 §3.2 未知 Chunk 高 2 位处理与 RFC 1982 32-bit TSN / 16-bit SSN 回绕算术。
 - **多流无队头阻塞 + RFC 3758 PR-SCTP（`association`）**：
@@ -66,7 +67,7 @@ moon run cmd/main
 4. **15% 丢包 + 乱序 + 重复包混沌仿真**（20/20 多分片无损收敛）与 **RFC 3758 PR-SCTP `FORWARD_TSN` 跳帧解锁**；
 5. 实时安全对抗演练：单比特 CRC-32C 篡改拦截、单比特 HMAC Cookie 篡改拦截、错 VTag 伪造 `ABORT` 静默免疫。
 
-### 3. 运行全量三端测试（145 项，0 警告）
+### 3. 运行全量三端测试（根包 177 项，0 警告）
 ```bash
 moon test --target wasm -d
 moon test --target js -d
@@ -88,8 +89,7 @@ node harness/pion_interop/test_bridge.mjs
 独立子模块 [`examples/udp_tunnel/`](examples/udp_tunnel/README.md) 隔离引入 `moonbitlang/async`（核心库 `moon.mod` 始终保持**零外部依赖**），基于真实 `127.0.0.1` OS UDP 套接字（`UdpServer` / `UdpClient`）跑通无状态 4-Way Cookie 握手、Stream 0/1/2 并发有序/无序交付 + 丢包 3-SACK 快速重传、PR-SCTP `FORWARD_TSN` 跳帧、`HEARTBEAT` 保活与优雅 3-Way `SHUTDOWN`：
 ```bash
 cd examples/udp_tunnel
-moon update
-moon test --target native -d    # 4 项真实 UDP 自动化端到端测试
+moon test --target native -d .  # 12 项真实 UDP 自动化端到端测试（workspace 使用本地源码）
 moon run cmd --target native    # 4 阶段实时 UDP 环回隧道演示
 ```
 
@@ -132,24 +132,41 @@ for pkt in client.poll_outbound() {
 
 ## 三端实测性能基准（`moon bench`）
 
-以下为本机（Windows AMD64，MoonBit `moon 0.1.20261119` / `moonc v0.10.22`，MSVC `14.44`）12 项基准实测结果（可通过 `moon bench bench` 复现）：
+以下为本机（Windows 11 Pro x64，Intel Core i9-13900HX，32 GB RAM，MoonBit `moon 0.1.20261218` / `moonc v1.0.0-rc3+59b6157b9`，MSVC Build Tools 2022）26 项基准（`bench` 包 19 项 + `crc32c` 包 7 项）的 3 轮实测统计。每格为 `3 轮均值 (中位数) ± 轮间标准差`；`bench` 包使用 `moon bench --target <wasm|js|native> bench`（默认并行），`crc32c` 包使用 `moon bench --target <wasm|js|native> --no-parallelize crc32c`。原始日志摘要与完整环境说明见 [`docs/VERIFICATION_LOG.md`](docs/VERIFICATION_LOG.md) §1.3。
 
-> **工具链版本记录**：CI 执行 `moon version --all` 记录实际版本；与本文档记录的 `0.1.20261119` 不一致时输出 `::warning::`（不阻断）。原因：MoonBit 官方分发只提供 `latest` 通道，无法固定安装指定版本。 截至 2026-11-30（历史 `v0.3.x` 阶段），CI 实际安装到的是 `moon 0.1.20261126`（`moonc v1.0.0-rc1`），当时 `moon fmt --check`、`.mbti` 契约校验、`moon check -d`、三端各 55 项测试与 Python 线级对拍全部通过。截至 2026-12-17，CI 实际安装到的是 `moon 0.1.20261207`（`moonc v1.0.0-rc2`）：`web_api/moon.pkg` 已按新版规范显式声明 `pkgtype(kind: "foreign_library")`，仓库 `NOTICE` 的 verbatim 块已同步刷新为该版本捆绑 moonbitlang/core 的 NOTICE（新增 `async/websocket/utf8_dfa.mbt` 的 UTF-8 DFA Zlib 署名），当前 `v0.6.1` 在新版工具链下 `moon fmt --check`、`moon check -d`、三端各 145/145 测试、Python 线级对拍与 Linux Go `pion/sctp` 实时互操作全部通过。
+> **工具链版本记录**：CI 执行 `moon version --all` 记录实际版本；与 CI 中 `recorded=0.1.20261218` 不一致时输出 `::warning::`（不阻断）。原因：MoonBit 官方分发只提供 `latest` 通道，无法固定安装指定版本。历史记录：2026-11-30（`v0.3.x`）CI 实际安装 `moon 0.1.20261126` / `moonc v1.0.0-rc1`；2026-12-17（`v0.6.1`）为 `moon 0.1.20261207` / `moonc v1.0.0-rc2`；当前 `v0.7.0` 使用 `moon 0.1.20261218` / `moonc v1.0.0-rc3+59b6157b9`，`moon fmt --check`、`moon check -d`、三端各 177/177 测试、示例 Native 12/12、Python 线级对拍与 Linux Go `pion/sctp` 实时互操作全部通过。
 
-| # | 基准项 | Wasm (`mean ± σ`) | JS (`mean ± σ`) | Native MSVC (`mean ± σ`) |
+| # | 基准项 | Wasm (`mean (median) ± σ`) | JS (`mean (median) ± σ`) | Native MSVC (`mean (median) ± σ`) |
 | :---: | :--- | ---: | ---: | ---: |
-| 1 | Castagnoli CRC-32C (1KB) | 1.57 µs (~652 MB/s) | 1.73 µs (~592 MB/s) | **1.17 µs (~875 MB/s)** |
-| 2 | Castagnoli CRC-32C (16KB) | 23.61 µs (~694 MB/s) | 27.59 µs (~594 MB/s) | **21.03 µs (~779 MB/s)** |
-| 3 | HMAC-SHA256 Cookie `seal` | 3.73 µs ± 252 ns | 7.95 µs ± 498 ns | **2.82 µs ± 159 ns** |
-| 4 | HMAC-SHA256 Cookie `open` | 4.12 µs ± 293 ns | 10.83 µs ± 1.44 µs | **3.03 µs ± 191 ns** |
-| 5 | `Packet::encode_packet` (1KB DATA) | **9.97 µs ± 467 ns** | 42.65 µs ± 4.42 µs | 10.00 µs ± 598 ns |
-| 6 | `Packet::decode_packet` (1KB + CRC-32C) | 3.37 µs ± 172 ns | 10.61 µs ± 1.33 µs | **2.48 µs ± 171 ns** |
-| 7 | 多 Chunk 捆绑编解码 (DATA+SACK+HB) | 8.24 µs ± 208 ns | 47.84 µs ± 8.42 µs | **7.00 µs ± 449 ns** |
-| 8 | 无状态 `process_stateless_init` | 5.63 µs ± 151 ns | 15.54 µs ± 1.63 µs | **5.14 µs (~195K/s)** |
-| 9 | 完整 4-Way Cookie 握手端到端 | 22.20 µs (~45K/s) | 45.37 µs (~22K/s) | **16.65 µs (~60K/s)** |
-| 10 | 单条 1KB DATA `send+handle+SACK` | 17.41 µs ± 814 ns | 73.63 µs ± 6.61 µs | **10.28 µs ± 336 ns** |
-| 11 | 多分片 8KB (7 分片) 端到端重组交付 | 177.89 µs ± 17.65 µs | 558.66 µs ± 25.33 µs | **76.38 µs (~107 MB/s)** |
-| 12 | 4 并发流 16 消息多流交付 | 227.89 µs ± 15.30 µs | 427.93 µs ± 35.23 µs | **78.44 µs (~204K msgs/s)** |
+| 1 | Castagnoli CRC-32C 1KB | 1.49 µs (1.48 µs) ± 11.5 ns | 1.74 µs (1.74 µs) ± 10.0 ns | 667.9 ns (668.1 ns) ± 4.8 ns |
+| 2 | Castagnoli CRC-32C 16KB | 21.75 µs (21.77 µs) ± 43.6 ns | 27.27 µs (27.32 µs) ± 110.2 ns | 9.65 µs (9.55 µs) ± 217.9 ns |
+| 3 | HMAC-SHA256 Cookie seal | 3.94 µs (3.93 µs) ± 11.5 ns | 9.20 µs (9.21 µs) ± 36.1 ns | 2.32 µs (2.31 µs) ± 11.5 ns |
+| 4 | HMAC-SHA256 Cookie open | 4.09 µs (4.08 µs) ± 32.1 ns | 8.28 µs (8.29 µs) ± 80.2 ns | 2.40 µs (2.41 µs) ± 11.5 ns |
+| 5 | Packet encode_packet (1KB DATA) | 10.01 µs (9.96 µs) ± 160.9 ns | 37.98 µs (37.53 µs) ± 1.85 µs | 7.80 µs (7.82 µs) ± 58.6 ns |
+| 6 | Packet decode_packet (1KB DATA + CRC-32C) | 3.58 µs (3.58 µs) ± 25.2 ns | 8.22 µs (8.16 µs) ± 162.6 ns | 2.05 µs (2.05 µs) ± 10.0 ns |
+| 7 | Multi-chunk bundle encode+decode (DATA+SACK+HEARTBEAT) | 9.91 µs (9.93 µs) ± 28.9 ns | 28.68 µs (28.40 µs) ± 543.5 ns | 7.27 µs (7.25 µs) ± 28.9 ns |
+| 8 | Stateless process_stateless_init | 7.59 µs (7.59 µs) ± 35.1 ns | 16.46 µs (16.38 µs) ± 331.7 ns | 4.82 µs (4.81 µs) ± 23.1 ns |
+| 9 | Full 4-Way Cookie handshake end-to-end | 31.93 µs (32.40 µs) ± 837.2 ns | 43.07 µs (43.88 µs) ± 1.56 µs | 23.66 µs (23.71 µs) ± 174.7 ns |
+| 10 | Single 1KB DATA send + handle_packet + SACK | 23.73 µs (21.55 µs) ± 4.01 µs | 50.46 µs (50.35 µs) ± 499.7 ns | 14.92 µs (14.88 µs) ± 163.7 ns |
+| 11 | Multi-fragment 8KB message (7 frags) reassembly + delivery | 182.88 µs (170.47 µs) ± 21.91 µs | 428.73 µs (430.68 µs) ± 8.28 µs | 114.06 µs (114.03 µs) ± 620.7 ns |
+| 12 | 4 concurrent streams x 4 messages (16 msgs) multi-stream delivery | 210.93 µs (211.74 µs) ± 2.76 µs | 331.21 µs (336.80 µs) ± 11.97 µs | 139.78 µs (139.55 µs) ± 815.4 ns |
+| 13 | Castagnoli CRC-32C 64KB (slicing-by-16) | 86.64 µs (86.26 µs) ± 833.9 ns | 109.36 µs (109.06 µs) ± 668.8 ns | 38.11 µs (38.00 µs) ± 238.6 ns |
+| 14 | Castagnoli CRC-32C 64KB (4-slice scalar reference) | 143.22 µs (104.18 µs) ± 68.32 µs | 133.02 µs (132.67 µs) ± 1.48 µs | 61.29 µs (64.74 µs) ± 5.98 µs |
+| 15 | 32KB message fragmentation (28 frags) reassembly + delivery | 682.21 µs (683.55 µs) ± 3.87 µs | 1.77 ms (1.76 ms) ± 36.06 µs | 441.15 µs (463.38 µs) ± 49.80 µs |
+| 16 | 64KB message fragmentation (55 frags) reassembly + delivery | 1.36 ms (1.35 ms) ± 11.55 µs | 3.75 ms (3.63 ms) ± 369.10 µs | 891.48 µs (943.48 µs) ± 92.54 µs |
+| 17 | 16 concurrent streams x 4 messages (64 msgs) multi-stream delivery | 810.86 µs (810.77 µs) ± 6.84 µs | 1.31 ms (1.32 ms) ± 11.55 µs | 535.57 µs (565.23 µs) ± 55.37 µs |
+| 18 | 64 concurrent streams x 4 messages (256 msgs) multi-stream delivery | 3.41 ms (3.40 ms) ± 40.41 µs | 5.77 ms (5.81 ms) ± 120.97 µs | 2.54 ms (2.55 ms) ± 41.63 µs |
+| 19 | PR-SCTP MaxRetransmits(0) drop + FORWARD_TSN unblock | 54.09 µs (53.46 µs) ± 2.49 µs | 98.97 µs (98.80 µs) ± 696.4 ns | 35.54 µs (35.38 µs) ± 413.9 ns |
+
+CRC-32C 16 路切片相对 4 路标量参考（3 轮均值；吞吐按均值折算：Wasm 1KB ~692 MB/s、16KB ~751 MB/s、64KB ~758 MB/s；JS ~592/599/600 MB/s；Native ~1.54/1.73/1.72 GB/s）：
+
+| 数据量 | Wasm 标量 → 16 路 | JS 标量 → 16 路 | Native 标量 → 16 路 |
+| :---: | ---: | ---: | ---: |
+| 1KB | 1.66 → **1.48 µs** (+11.9%) | 2.10 → **1.73 µs** (+21.2%) | 1.03 → **0.664 µs** (+54.6%) |
+| 16KB | 26.03 → **21.82 µs** (+19.3%) | 33.17 → **27.35 µs** (+21.3%) | 15.32 → **9.46 µs** (+61.9%) |
+| 64KB | 103.99 → **86.41 µs** (+20.3%) | 132.50 → **109.20 µs** (+21.3%) | 61.62 → **38.06 µs** (+61.9%) |
+
+> 说明：16 路在本次 3 轮实测中于所有长度/后端均快于 4 路标量；16KB 下 8 路与 16 路差距较小（本次 16 路略快，历史审计曾观察到 16KB Wasm 下 8 路更快），因此文档不声称 16 路在所有环境/长度均最优。`bench` 包第 14 项（Wasm 64KB 标量）3 轮间波动较大（均值 143.22 µs、中位数 104.18 µs、标准差 68.32 µs），表中同时给出中位数。
 
 ---
 
@@ -157,19 +174,19 @@ for pkt in client.poll_outbound() {
 
 ```text
 moonsctp/
-├── crc32c/              # 4 路切片查表 Castagnoli CRC-32C (RFC 9260 §6.8 / Appendix A)
+├── crc32c/              # 16 路切片查表 Castagnoli CRC-32C (RFC 9260 §6.8 / Appendix A) + 8/4 路对照
 ├── cookie/              # 纯 MoonBit HMAC-SHA256 无状态抗 SYN Flood 状态 Cookie
 ├── packet/              # 12B 公共头 + 全部 14 类 RFC 9260/3758 Chunk + RFC 1982 序列算术
-├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 22 大混沌网络仿真（含 7 项多宿主全链 chaos）+ 47 项安全对抗测试 + 9 项 RFC 9260 符合性表驱动测试 + 32 项多宿主专项测试
+├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 22 大混沌网络仿真（含 7 项多宿主全链 chaos）+ 47 项安全对抗测试 + 10 项 RFC 9260 符合性表驱动测试 + 32 项多宿主专项测试 + 6 项可观测性测试 + 确定性模糊测试
 ├── dcep/                # RFC 8831/8832 WebRTC DataChannel Establishment Protocol (PPID 50/51/53/56/57 + 6 类通道编解码 + DataChannelManager)
 ├── web_api/             # 面向浏览器/JS ESM 的纯 MoonBit 实验室导出包 (HOL / PR-SCTP / 红队演练)
 ├── cmd/main/            # 5 阶段一键可运行实景演示 CLI
-├── bench/               # 12 项三端性能基准套件 (moon bench)
+├── bench/               # 19 项三端性能基准套件 + crc32c 包 7 项切片对照基准 (moon bench)
 ├── harness/             # 零依赖 Python 独立 RFC 9260 解包器 (10/10) + Go pion/sctp 实时双向互操作桥接与套件 (pion_bridge/ + pion_interop/)
 ├── examples/
-│   ├── udp_tunnel/      # 独立 RFC 6951 SCTP-over-UDP 真实 OS 套接字环回隧道（Native moonbitlang/async）
+│   ├── udp_tunnel/      # 独立 RFC 6951 SCTP-over-UDP 真实 OS 套接字环回隧道 + 双进程 CLI（Native moonbitlang/async，12 项测试）
 │   ├── web-demo/        # 零安装浏览器交互实验室 (GitHub Pages) + Node 22 ESM 冒烟脚本
-│   └── consumer/        # 独立外部消费工程（直接依赖 mooncakes.io 已发布包验证）
+│   └── consumer/        # 独立外部消费工程（固定依赖 mooncakes.io 已发布 0.6.1 验证发布包；udp_tunnel 通过 moon.work 使用本地源码）
 └── docs/
     ├── ARCHITECTURE.md      # 分层架构、RFC 9260/3758/1982 逐条款覆盖矩阵与范围边界
     ├── SECURITY_AUDIT.md    # 红队安全对抗审计与 7 项缺陷修复闭环实录
@@ -209,7 +226,7 @@ moonsctp/
 - **不参与的环节**：许可证选择、安全结论（`docs/SECURITY_AUDIT.md` 中的缺陷定级与"是否闭环"的判定）、发布决策——均由维护者独立判断并承担责任。
 - **人工核验方式（每次提交前可复跑，全部为可核对的事实）**：
   1. **RFC 官方向量对拍**：RFC 3720 Appendix B.4 Castagnoli CRC-32C 官方校验值（`0xE3069283`、`0x46DD794E` 等；CRC-32C 算法见 RFC 9260 §6.8 / Appendix A）与 RFC 4231 HMAC-SHA256 用例逐字节比对。
-  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **145/145** 通过，0 警告。
+  2. **三端全量回归**：`moon test --target wasm -d` / `js -d` / `native -d` 各 **177/177** 通过，0 警告；`examples/udp_tunnel` Native **12/12** 通过。
   3. **跨语言与工业参考实现互操作**：零依赖 `python harness/interop_wire.py`（双向 **10/10 PASSED**）+ Linux CI 实时 Go `github.com/pion/sctp` 双向实线互操作（`harness/pion_interop/`，**2/2 套件 PASSED**）。
   4. **工程门禁**：`moon fmt --check`、`moon info && git diff --exit-code -- '*.mbti'`、`moon check -d` 必须全绿；Linux 与 Windows MSVC 双平台 CI 复跑同一套门禁。
 - **责任归属**：所有合入改动均经维护者审阅 diff 并通过上述门禁后才进入 `main`；AI 生成的内容不构成任何安全或正确性承诺，最终以测试与对拍结果为准。

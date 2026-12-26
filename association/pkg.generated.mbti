@@ -51,6 +51,13 @@ pub suberror AssocError {
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) struct AbandonEvent {
+  now_ms : UInt64
+  count : Int32
+  reason : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum AssocState {
   Closed
   CookieWait
@@ -77,12 +84,18 @@ type Association
 pub fn Association::abort(Self, Bytes) -> Unit
 pub fn Association::change_heartbeat(Self, Bytes, UInt64) -> Unit raise AssocError
 pub fn Association::connect(Self, UInt64) -> Array[Bytes] raise AssocError
+pub fn Association::disable_observability(Self) -> Unit
+pub fn Association::drain_observability_events(Self) -> Array[ObservabilityEvent]
+pub fn Association::enable_observability(Self, capacity? : Int32) -> Unit
 pub fn Association::handle_icmp_hint(Self, BytesView, Bool, Int32?, UInt64) -> Array[Event]
 pub fn Association::handle_packet(Self, BytesView, UInt64) -> Array[Event] raise AssocError
 pub fn Association::handle_packet_from(Self, BytesView, UInt64, Bytes) -> Array[Event] raise AssocError
 pub fn Association::matches_tcb(Self, Bytes) -> Bool
 pub fn Association::new_client(Config) -> Self raise AssocError
 pub fn Association::new_server(Config) -> Self raise AssocError
+pub fn Association::observability_dropped_events(Self) -> Int32
+pub fn Association::observability_event_count(Self) -> Int32
+pub fn Association::observability_snapshot(Self) -> ObservabilitySnapshot
 pub fn Association::path_at(Self, Int32) -> PathState?
 pub fn Association::path_count(Self) -> Int32
 pub fn Association::paths(Self) -> Array[(Bytes, String, Int32, UInt64, Int32)]
@@ -99,30 +112,49 @@ pub fn Association::state(Self) -> AssocState
 pub fn Association::stats(Self) -> AssocStats
 pub fn Association::tick(Self, UInt64) -> Array[Event]
 
-#derive(Eq, @debug.Debug)
-pub(all) struct Config {
-  local_port : UInt32
-  remote_port : UInt32
-  local_vtag : UInt32
-  initial_tsn : UInt32
-  num_outbound_streams : UInt32
-  num_inbound_streams : UInt32
-  a_rwnd : UInt32
-  max_payload_size : Int32
-  cookie_secret : Bytes
-  cookie_lifetime_ms : UInt64
-  rto_initial_ms : UInt64
-  rto_min_ms : UInt64
-  rto_max_ms : UInt64
-  max_init_retransmits : Int32
-  assoc_max_retransmits : Int32
-  max_message_size : Int32
-  local_addresses : Array[Bytes]
-  hb_interval_ms : UInt64
-  path_max_retrans : Int32
-}
+#derive(Eq)
+type Config
+pub fn Config::a_rwnd(Self) -> UInt32
+pub fn Config::assoc_max_retransmits(Self) -> Int32
+pub fn Config::cookie_lifetime_ms(Self) -> UInt64
 pub fn Config::default_client(UInt32, UInt32, UInt32, UInt32, num_outbound_streams? : UInt32, num_inbound_streams? : UInt32) -> Self
 pub fn Config::default_server(UInt32, UInt32, UInt32, UInt32, Bytes, num_outbound_streams? : UInt32, num_inbound_streams? : UInt32) -> Self
+pub fn Config::hb_interval_ms(Self) -> UInt64
+pub fn Config::initial_tsn(Self) -> UInt32
+pub fn Config::local_addresses(Self) -> Array[Bytes]
+pub fn Config::local_port(Self) -> UInt32
+pub fn Config::local_vtag(Self) -> UInt32
+pub fn Config::max_init_retransmits(Self) -> Int32
+pub fn Config::max_message_size(Self) -> Int32
+pub fn Config::max_payload_size(Self) -> Int32
+pub fn Config::num_inbound_streams(Self) -> UInt32
+pub fn Config::num_outbound_streams(Self) -> UInt32
+pub fn Config::path_max_retrans(Self) -> Int32
+pub fn Config::remote_port(Self) -> UInt32
+pub fn Config::rto_initial_ms(Self) -> UInt64
+pub fn Config::rto_max_ms(Self) -> UInt64
+pub fn Config::rto_min_ms(Self) -> UInt64
+pub fn Config::with_a_rwnd(Self, UInt32) -> Self
+pub fn Config::with_cookie_lifetime_ms(Self, UInt64) -> Self
+pub fn Config::with_cookie_secret(Self, Bytes) -> Self
+pub fn Config::with_hb_interval_ms(Self, UInt64) -> Self
+pub fn Config::with_identity(Self, local_port? : UInt32, remote_port? : UInt32, local_vtag? : UInt32, initial_tsn? : UInt32) -> Self
+pub fn Config::with_local_addresses(Self, Array[Bytes]) -> Self
+pub fn Config::with_max_message_size(Self, Int32) -> Self
+pub fn Config::with_max_payload_size(Self, Int32) -> Self
+pub fn Config::with_retransmit_limits(Self, max_init_retransmits? : Int32, assoc_max_retransmits? : Int32, path_max_retrans? : Int32) -> Self
+pub fn Config::with_rto(Self, rto_initial_ms? : UInt64, rto_min_ms? : UInt64, rto_max_ms? : UInt64) -> Self
+pub fn Config::with_streams(Self, num_outbound_streams? : UInt32, num_inbound_streams? : UInt32) -> Self
+pub impl @debug.Debug for Config
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CwndChangeEvent {
+  now_ms : UInt64
+  old_cwnd : Int32
+  new_cwnd : Int32
+  ssthresh : Int32
+  reason : String
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DeliveredMessage {
@@ -143,6 +175,74 @@ pub(all) enum Event {
   Restart
   PathActive(String)
   PathInactive(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ForwardTsnEvent {
+  now_ms : UInt64
+  new_cum_tsn : UInt32
+  abandoned_chunks : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ObservabilityEvent {
+  CwndChanged(CwndChangeEvent)
+  RtoSampled(RtoSampleEvent)
+  Retransmitted(RetransmitEvent)
+  Abandoned(AbandonEvent)
+  ReassemblyCompleted(ReassemblyEvent)
+  ForwardTsnSent(ForwardTsnEvent)
+  PathChanged(PathChangeEvent)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ObservabilitySnapshot {
+  state : AssocState
+  cwnd : Int32
+  ssthresh : Int32
+  rto_ms : UInt64
+  srtt_ms : UInt64
+  rttvar_ms : UInt64
+  flightsize : Int32
+  peer_rwnd : UInt32
+  packets_sent : Int32
+  packets_recv : Int32
+  retransmissions : Int32
+  forward_tsn_sent : Int32
+  messages_delivered : Int32
+  rto_samples : Int32
+  last_rtt_sample_ms : UInt64?
+  cwnd_changes : Int32
+  stream_backlogs : Array[StreamBacklog]
+  reassembly : ReassemblyStats
+  path_count : Int32
+  active_paths : Int32
+  paths : Array[PathSnapshot]
+  recorded_events : Int32
+  dropped_events : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PathChangeEvent {
+  now_ms : UInt64
+  token : Bytes
+  from : PathStateKind
+  to : PathStateKind
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PathSnapshot {
+  token : Bytes
+  state : PathStateKind
+  cwnd : Int32
+  ssthresh : Int32
+  rto_ms : UInt64
+  srtt_ms : UInt64
+  rttvar_ms : UInt64
+  flightsize : Int32
+  error_count : Int32
+  pmtu : Int32
+  pmdcs : Int32
 }
 
 #derive(Eq, @debug.Debug)
@@ -191,6 +291,28 @@ pub(all) enum PathStateKind {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct ReassemblyEvent {
+  now_ms : UInt64
+  stream_id : UInt32
+  ppid : UInt32
+  unordered : Bool
+  fragments : Int32
+  bytes : Int32
+  latency_ms : UInt64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ReassemblyStats {
+  completed_messages : Int32
+  pending_fragments : Int32
+  pending_bytes : Int32
+  max_latency_ms : UInt64
+  total_latency_ms : UInt64
+  avg_latency_ms : UInt64
+  latency_samples : Int32
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum ReliabilityPolicy {
   Reliable
   MaxRetransmits(Int32)
@@ -198,9 +320,25 @@ pub(all) enum ReliabilityPolicy {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct RetransmitEvent {
+  now_ms : UInt64
+  count : Int32
+  reason : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct RoutedPacket {
   to : Bytes
   raw : Bytes
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RtoSampleEvent {
+  now_ms : UInt64
+  sample_ms : UInt64
+  srtt_ms : UInt64
+  rttvar_ms : UInt64
+  rto_ms : UInt64
 }
 
 #derive(Eq, @debug.Debug)
@@ -212,6 +350,19 @@ pub(all) struct SendOptions {
 }
 pub fn SendOptions::reliable(UInt32, ppid? : UInt32) -> Self
 pub fn SendOptions::unordered(UInt32, ppid? : UInt32, reliability? : ReliabilityPolicy) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamBacklog {
+  stream_id : UInt32
+  outbound_queued_chunks : Int32
+  outbound_queued_bytes : Int32
+  outbound_unsent_chunks : Int32
+  outbound_unsent_bytes : Int32
+  outbound_in_flight_chunks : Int32
+  outbound_in_flight_bytes : Int32
+  inbound_pending_frags : Int32
+  inbound_pending_bytes : Int32
+}
 
 // Type aliases
 

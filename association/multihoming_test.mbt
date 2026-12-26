@@ -86,24 +86,20 @@ fn mh_establish_pair() -> MhPair raise {
 /// size independently of the PMTU-derived AMDCS.
 fn mh_establish_pair_cfg(hb_ms : UInt64, max_payload : Int32) -> MhPair raise {
   let secret = b"mh-test-cookie-secret-32-bytes!!"
-  let client_cfg = {
-    ..@association.Config::default_client(5000U, 5001U, 0x11223344U, 100U),
-    local_addresses: [mh_addr(10, 0, 0, 1), mh_addr(10, 0, 0, 2)],
-    hb_interval_ms: hb_ms,
-    rto_initial_ms: 50UL,
-    rto_min_ms: 50UL,
-    max_payload_size: max_payload,
-  }
-  let server_cfg = {
-    ..@association.Config::default_server(
+  let client_cfg = @association.Config::default_client(
+      5000U, 5001U, 0x11223344U, 100U,
+    )
+    .with_local_addresses([mh_addr(10, 0, 0, 1), mh_addr(10, 0, 0, 2)])
+    .with_hb_interval_ms(hb_ms)
+    .with_rto(rto_initial_ms=50UL, rto_min_ms=50UL)
+    .with_max_payload_size(max_payload)
+  let server_cfg = @association.Config::default_server(
       5001U, 5000U, 0xAABBCCDDU, 200U, secret,
-    ),
-    local_addresses: [mh_addr(192, 168, 1, 1), mh_addr(192, 168, 1, 2)],
-    hb_interval_ms: hb_ms,
-    rto_initial_ms: 50UL,
-    rto_min_ms: 50UL,
-    max_payload_size: max_payload,
-  }
+    )
+    .with_local_addresses([mh_addr(192, 168, 1, 1), mh_addr(192, 168, 1, 2)])
+    .with_hb_interval_ms(hb_ms)
+    .with_rto(rto_initial_ms=50UL, rto_min_ms=50UL)
+    .with_max_payload_size(max_payload)
   let client = @association.Association::new_client(client_cfg)
   let init_pkts = client.connect(0UL)
   assert_eq(init_pkts.length(), 1)
@@ -212,10 +208,9 @@ fn mh_confirm_secondary(p : MhPair, t : UInt64) -> UInt64 raise {
 ///|
 test "mh1: dual-address INIT/INIT_ACK carry TLVs; path tables init 2 paths with dedup" {
   // Wire-level proof: the client INIT carries both local address TLVs.
-  let client_cfg = {
-    ..@association.Config::default_client(5000U, 5001U, 0x11223344U, 100U),
-    local_addresses: [mh_addr(10, 0, 0, 1), mh_addr(10, 0, 0, 2)],
-  }
+  let client_cfg = @association.Config::default_client(
+    5000U, 5001U, 0x11223344U, 100U,
+  ).with_local_addresses([mh_addr(10, 0, 0, 1), mh_addr(10, 0, 0, 2)])
   let fresh = @association.Association::new_client(client_cfg)
   let init = fresh.connect(0UL)
   assert_eq(init.length(), 1)

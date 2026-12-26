@@ -227,3 +227,29 @@ pub fn run_handshake_loop(
 
   (c2s, s2c)
 }
+
+///|
+/// Enables opt-in observability event recording on an association.
+pub fn enable_observability(
+  assoc : @association.Association,
+  capacity~ : Int32 = 256,
+) -> Unit {
+  assoc.enable_observability(capacity~)
+}
+
+///|
+/// Returns a point-in-time observability snapshot (cwnd, RTO, stream backlog,
+/// reassembly latency, path state) without mutating protocol behavior.
+pub fn observability_snapshot(
+  assoc : @association.Association,
+) -> @association.ObservabilitySnapshot {
+  assoc.observability_snapshot()
+}
+
+///|
+/// Drains buffered observability events from an association.
+pub fn drain_observability_events(
+  assoc : @association.Association,
+) -> Array[@association.ObservabilityEvent] {
+  assoc.drain_observability_events()
+}
