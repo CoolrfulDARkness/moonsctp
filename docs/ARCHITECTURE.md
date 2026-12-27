@@ -16,7 +16,7 @@ flowchart TD
         ROOT["moonsctp (root facade)"]
         DCEP["dcep (RFC 8831/8832 WebRTC DataChannel DCEP)"]
         CMD["cmd/main (5-Stage CLI Demo)"]
-        BENCH["bench (12-Case moon bench)"]
+        BENCH["bench (19-Case moon bench + 7 crc32c = 26)"]
         HARNESS["harness (Python RFC 9260 + Go pion/sctp Live Interop)"]
         WEBAPI["web_api (浏览器实验室 ESM 导出)"]
     end
@@ -30,7 +30,7 @@ flowchart TD
     end
 
     subgraph Prim["底层完整性与无状态认证原语 (Zero-FFI)"]
-        CRC["crc32c\n4 路切片查表 Castagnoli CRC-32C"]
+        CRC["crc32c\n16 路切片查表 Castagnoli CRC-32C（8/4/1 尾部 + 4 路标量参考）"]
         COOKIE["cookie\nSHA-256 / HMAC-SHA256 / 恒定时间 ct_eq\n76B v2 无状态 State Cookie（v1 兼容）"]
     end
 
@@ -72,12 +72,12 @@ flowchart TD
 
 | 包路径 | 内部依赖 | 核心公开类型与函数（核对自各包 `pkg.generated.mbti`） | 封装边界 |
 | :--- | :--- | :--- | :--- |
-| `crc32c` | 无 | `Crc32c`（`new`/`update`/`update_view`/`finalize`）、`crc32c`、`crc32c_view`、`sctp_packet_checksum` | 零依赖；`Crc32c` 内部寄存器 `state` 严格 `priv` 隐藏（`// private fields`），4×256 切片表为包私有常量 |
+| `crc32c` | 无 | `Crc32c`（`new`/`update`/`update_view`/`finalize`）、`crc32c`、`crc32c_view`、`crc32c_scalar`、`crc32c_scalar_view`、`crc32c_slice8`、`sctp_packet_checksum` | 零依赖；`Crc32c` 内部寄存器 `state` 严格 `priv` 隐藏（`// private fields`），16×256 切片表为包私有常量；默认 16 路快路径，另提供 8 路与 4 路标量参考实现 |
 | `cookie` | 无 | `COOKIE_WIRE_LEN_V1`（64B v1，向后兼容）、`COOKIE_WIRE_LEN`（76B format v2）、`COOKIE_FORMAT_V2`、`CookieError`（`InvalidLength`/`InvalidMac`/`Expired`）、`CookiePayload`（11 字段，含 `format_version` 与 Tie-Tags）、`sha256`、`hmac_sha256`、`ct_eq`、`seal_cookie`、`open_cookie` | 零依赖；`open_cookie` 先校验长度（v1/v2 双格式兼容）、再恒定时间验 HMAC、再校生命周期；v2 载荷携带 RFC 9260 §5.2.2 Tie-Tags |
 | `packet` | `crc32c` | 14 项 `CHUNK_*` 常量、4 项 `FLAG_DATA_*` 常量、`COMMON_HEADER_LEN`（12B）、`PacketError`（8 变体）、`Packet`、`Chunk`（14 类变体）及各 Chunk 结构体、`encode_packet`、`decode_packet`、RFC 1982 `tsn_lt`/`tsn_le`/`tsn_gt`/`tsn_ge`/`tsn_diff`/`ssn_lt`/`ssn_le`/`ssn_inc` | 纯无状态线级编解码，严格校验小端 CRC-32C、4B 边界与未知 Chunk 策略 |
-| `association` | `cookie`, `packet`, `crc32c` | `DEFAULT_*` 常量（含 §16 的 `DEFAULT_RTO_MIN_MS=1000`、`DEFAULT_MAX_INIT_RETRANSMITS=8`、`DEFAULT_ASSOC_MAX_RETRANSMITS=10`、`DEFAULT_MAX_BURST=4`、阶段 B 的 `DEFAULT_PATH_MAX_RETRANSMITS=5`、`DEFAULT_HB_INTERVAL_MS=30000`、`DEFAULT_AM_DCS=1472`、`MIN_PMTU=512`）、`AssocError`（6 变体）、`AssocState`（8 状态）、`ReliabilityPolicy`（`Reliable`/`MaxRetransmits`/`TimedMs`）、`SendOptions`、`DeliveredMessage`、`Event`（9 变体，含 `Restart`/`PathActive`/`PathInactive`）、`Config`（`default_client`/`default_server`，含多宿主字段 `local_addresses`/`hb_interval_ms`/`path_max_retrans`）、`PathState`/`PathStateKind`、`RoutedPacket`、`AssocStats`、`Association`（`new_client`/`new_server`/`process_stateless_init`/`connect`/`handle_packet`/`handle_packet_from`/`handle_ootb`/`send`/`send_heartbeat`/`tick`/`poll_outbound`/`poll_outbound_routed`/`set_primary`/`paths`/`path_at`/`path_count`/`primary_path_index`/`matches_tcb`/`handle_icmp_hint`/`change_heartbeat`/`request_heartbeat`/`shutdown`/`abort`/`state`/`stats`）、`path_new` | `Association` 全部内部状态字段（发送队列、接收队列、`cookie_secret`、重放缓存、拥塞窗口、RTO、路径表）严格 `priv` 隐藏（`// private fields`） |
+| `association` | `cookie`, `packet`, `crc32c` | `DEFAULT_*` 常量（含 §16 的 `DEFAULT_RTO_MIN_MS=1000`、`DEFAULT_MAX_INIT_RETRANSMITS=8`、`DEFAULT_ASSOC_MAX_RETRANSMITS=10`、`DEFAULT_MAX_BURST=4`、阶段 B 的 `DEFAULT_PATH_MAX_RETRANSMITS=5`、`DEFAULT_HB_INTERVAL_MS=30000`、`DEFAULT_AM_DCS=1472`、`MIN_PMTU=512`）、`AssocError`（6 变体）、`AssocState`（8 状态）、`ReliabilityPolicy`（`Reliable`/`MaxRetransmits`/`TimedMs`）、`SendOptions`、`DeliveredMessage`、`Event`（9 变体，含 `Restart`/`PathActive`/`PathInactive`）、`Config`（抽象 `type Config`：`default_client`/`default_server` + `with_*` builder 与非敏感 getter，`cookie_secret` 私有且 `Debug` 脱敏；含多宿主字段 `local_addresses`/`hb_interval_ms`/`path_max_retrans`）、`PathState`/`PathStateKind`、`RoutedPacket`、`AssocStats`、`ObservabilitySnapshot`/`StreamBacklog`/`ReassemblyStats`/`PathSnapshot`/`AbandonEvent`/`ObservabilityEvent`、`Association`（`new_client`/`new_server`/`process_stateless_init`/`connect`/`handle_packet`/`handle_packet_from`/`handle_ootb`/`send`/`send_heartbeat`/`tick`/`poll_outbound`/`poll_outbound_routed`/`set_primary`/`paths`/`path_at`/`path_count`/`primary_path_index`/`matches_tcb`/`handle_icmp_hint`/`change_heartbeat`/`request_heartbeat`/`enable_observability`/`observability_snapshot`/`drain_observability_events`/`shutdown`/`abort`/`state`/`stats`）、`path_new` | `Association` 全部内部状态字段（发送队列、接收队列、`cookie_secret`、重放缓存、拥塞窗口、RTO、路径表）严格 `priv` 隐藏（`// private fields`） |
 | `dcep` | `association` | RFC 8831 PPID 常量（`PPID_DCEP=50`、`PPID_STRING=51`、`PPID_BINARY=53`、`PPID_EMPTY_STRING=56`、`PPID_EMPTY_BINARY=57`）、RFC 8832 全部 6 类 `ChannelType`（`0x00`/`0x80`/`0x01`/`0x81`/`0x02`/`0x82`）、`DtlsRole`、`ChannelState`、`ChannelSpec`、`DcepMessage`、`ChannelInfo`、`DataChannelEvent`、`DcepError`、`encode_open`/`encode_ack`/`encode_dcep`/`decode_dcep`/`is_valid_utf8`/`to_send_options`、`DataChannelManager`（`new`/`open_channel`/`handle_message`/`send_string`/`send_binary`/`close_channel`/`channel_info`/`channel_state`/`channel_count`） | 零外部依赖；`DataChannelManager` 全部内部字段严格 `priv` 隐藏（`// private fields`），强制 RFC 3629 UTF-8 校验、精确帧长校验与流 ID 碰撞拦截 |
-| `moonsctp`（根门面） | `association`, `cookie`, `packet`, `crc32c` | 顶层便捷入口：`crc32c`、`seal_cookie`、`open_cookie`、`encode_packet`、`decode_packet`、`new_client`、`new_server`、`process_stateless_init`、`client_config`、`server_config`、`reliable_opts`、`unordered_opts`、`partial_retransmit_opts`、`partial_timed_opts`、`run_handshake_loop` | 面向 `mooncakes.io` 用户的低门槛统一导入面 |
+| `moonsctp`（根门面） | `association`, `cookie`, `packet`, `crc32c` | 顶层便捷入口：`crc32c`、`seal_cookie`、`open_cookie`、`encode_packet`、`decode_packet`、`new_client`、`new_server`、`process_stateless_init`、`client_config`、`server_config`、`reliable_opts`、`unordered_opts`、`partial_retransmit_opts`、`partial_timed_opts`、`run_handshake_loop`、`enable_observability`、`observability_snapshot`、`drain_observability_events` | 面向 `mooncakes.io` 用户的低门槛统一导入面 |
 
 ---
 
@@ -132,10 +132,10 @@ flowchart TD
 
 ## 3. 核心架构与安全防御设计
 
-### 3.1 4 路切片查表 Castagnoli CRC-32C 与单次验签热路径（`crc32c/crc32c.mbt`）
+### 3.1 16 路切片查表 Castagnoli CRC-32C 与单次验签热路径（`crc32c/crc32c.mbt`）
 
-- 采用 Castagnoli 反射多项式 `0x82F63B78`（标准多项式 `0x1EDC6F41`），启动时一次性构建 4×256（1024 项）Slicing-by-4 查表 `tables[0..3]`，`Crc32c` 内部寄存器字段 `state` 严格标记 `priv`。
-- 主循环每次吞吐 4 字节（32-bit 小端字）执行 4 次并行查表异或，尾部不足 4 字节退回单字节查表，在无 SIMD 依赖的纯 Wasm/JS/Native 环境下兼顾高吞吐与零分支简洁性。
+- 采用 Castagnoli 反射多项式 `0x82F63B78`（标准多项式 `0x1EDC6F41`），启动时一次性构建 16×256（4096 项）Slicing-by-16 查表 `tables[0..15]`，`Crc32c` 内部寄存器字段 `state` 严格标记 `priv`；另提供 `crc32c_slice8`（8 路）与 `crc32c_scalar`/`crc32c_scalar_view`（4 路标量参考实现）。
+- 主循环每次吞吐 16 字节执行 16 次并行查表异或，尾部按 8/4/1 字节分级回退，在无 SIMD 依赖的纯 Wasm/JS/Native 环境下兼顾高吞吐与零分支简洁性。
 - `sctp_packet_checksum` 对报文 `[0..8)` + 4 字节零值 + `[12..len)` 流式计算校验和，无需复制整包即可完成零拷贝验签；`association` 层 `decode_verified_packet` 直接复用单次 `@packet.decode_packet` 验签并捕获 `@packet.BadChecksum` 映射为 `SecurityViolation`，消除收包热路径双算开销。
 
 ### 3.2 无状态抗 SYN Flood HMAC-SHA256 Cookie 与防劫持边界（`cookie/` & `association/assoc.mbt`）

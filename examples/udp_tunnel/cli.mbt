@@ -148,7 +148,8 @@ fn cli_parse_int_strict(s : String, flag : String) -> Int32 raise CliError {
 ///|
 fn cli_parse_uint_strict(s : String, flag : String) -> UInt32 raise CliError {
   @string.parse_uint(s[:]) catch {
-    _ => raise InvalidArgument("invalid unsigned integer for " + flag + ": " + s)
+    _ =>
+      raise InvalidArgument("invalid unsigned integer for " + flag + ": " + s)
   }
 }
 
@@ -241,7 +242,9 @@ fn cli_split_flag(arg : String) -> (String, String?) {
 
 ///|
 /// Parses `server` subcommand arguments (without the subcommand itself).
-pub fn parse_server_options(args : Array[String]) -> ServerOptions raise CliError {
+pub fn parse_server_options(
+  args : Array[String],
+) -> ServerOptions raise CliError {
   let mut opts = cli_default_server_options()
   let mut i = 0
   while i < args.length() {
@@ -269,8 +272,7 @@ pub fn parse_server_options(args : Array[String]) -> ServerOptions raise CliErro
           ..opts,
           duration_ms: cli_parse_seconds_ms(next_val(), "--duration", true),
         }
-      "--streams" =>
-        opts = { ..opts, streams: cli_parse_streams(next_val()), }
+      "--streams" => opts = { ..opts, streams: cli_parse_streams(next_val()), }
       "--verbose" | "-v" => opts = { ..opts, verbose: true, }
       _ => raise InvalidArgument("unknown option: " + flag)
     }
@@ -281,7 +283,9 @@ pub fn parse_server_options(args : Array[String]) -> ServerOptions raise CliErro
 
 ///|
 /// Parses `client` subcommand arguments (without the subcommand itself).
-pub fn parse_client_options(args : Array[String]) -> ClientOptions raise CliError {
+pub fn parse_client_options(
+  args : Array[String],
+) -> ClientOptions raise CliError {
   let mut opts = cli_default_client_options()
   let mut i = 0
   while i < args.length() {
@@ -302,9 +306,9 @@ pub fn parse_client_options(args : Array[String]) -> ClientOptions raise CliErro
       "--connect" | "-c" => opts = { ..opts, connect_addr: next_val(), }
       "--messages" | "-n" =>
         opts = { ..opts, messages: cli_parse_messages(next_val()), }
-      "--size" | "-s" => opts = { ..opts, message_size: cli_parse_size(next_val()), }
-      "--streams" =>
-        opts = { ..opts, streams: cli_parse_streams(next_val()), }
+      "--size" | "-s" =>
+        opts = { ..opts, message_size: cli_parse_size(next_val()), }
+      "--streams" => opts = { ..opts, streams: cli_parse_streams(next_val()), }
       "--loss" => opts = { ..opts, loss_pct: cli_parse_loss(next_val()), }
       "--jitter" => opts = { ..opts, jitter_ms: cli_parse_jitter(next_val()), }
       "--seed" =>
@@ -407,7 +411,6 @@ fn NetStats::new() -> NetStats {
 }
 
 ///|
-
 fn cli_state_name(s : @assoc.AssocState) -> String {
   match s {
     @assoc.AssocState::Closed => "Closed"
@@ -589,6 +592,16 @@ pub async fn run_server_with_socket(
     let reader = group.spawn(no_wait=true, () => {
       while true {
         let r = udp.recvfrom(recv_buf) catch {
+          @os_error.OSError(code, ..) => {
+            if opts.verbose {
+              println(
+                "[server] recoverable UDP recv error code=" +
+                code.to_string() +
+                " (continuing)",
+              )
+            }
+            continue
+          }
           _ => break
         }
         let raw = copy_datagram(recv_buf, r.0)
@@ -721,9 +734,14 @@ pub async fn run_server_with_socket(
                     if opts.verbose {
                       match e {
                         @assoc.SecurityViolation(msg) =>
-                          println("[server] handle_packet raised: SecurityViolation " + msg)
+                          println(
+                            "[server] handle_packet raised: SecurityViolation " +
+                            msg,
+                          )
                         @assoc.PacketError(msg) =>
-                          println("[server] handle_packet raised: PacketError " + msg)
+                          println(
+                            "[server] handle_packet raised: PacketError " + msg,
+                          )
                         _ => println("[server] handle_packet raised (ignored)")
                       }
                     }
@@ -1111,7 +1129,9 @@ pub async fn run_client(opts : ClientOptions) -> ClientReport {
     }
   }
   if phase == 1 && messages_echoed >= messages_sent && !closed {
-    client.shutdown(elapsed_ms(start_ms))
+    client.shutdown(elapsed_ms(start_ms)) catch {
+      _ => ()
+    }
     cli_flush_assoc_client(client, udp, imp, queue, elapsed_ms(start_ms), stats)
   }
   let drain_window_ms = if opts.jitter_ms > 0 {
@@ -1247,7 +1267,9 @@ fn cli_print_usage() -> Unit {
   println("Client options:")
   println("  --connect <addr>    Server address (default 127.0.0.1:9899)")
   println("  --messages <n>      Messages to send 1..100000 (default 8)")
-  println("  --size <bytes>      Payload size per message 8..65000 (default 1024)")
+  println(
+    "  --size <bytes>      Payload size per message 8..65000 (default 1024)",
+  )
   println("  --streams <n>       Streams to round-robin 1..65535 (default 4)")
   println("  --loss <pct>        Outbound datagram loss percentage 0..100")
   println("  --jitter <ms>       Outbound random delay 0..60000 ms")
