@@ -181,21 +181,15 @@ async test "udp tunnel CLI 3: loss injection recovers via SCTP retransmission" {
 async fn cli_run_dual_pair(
   server_opts : @moonsctp_udp_tunnel_example.ServerOptions,
   client_opts : @moonsctp_udp_tunnel_example.ClientOptions,
-  timeout_ms : Int,
+  timeout_ms : Int32,
 ) -> (
   @moonsctp_udp_tunnel_example.ClientReport,
   @moonsctp_udp_tunnel_example.ServerReport,
 ) {
   let server_udp = @socket.UdpServer(@socket.Addr::parse("127.0.0.1:0"))
   let server_addr = server_udp.addr
-  let s_opts = {
-    ..server_opts,
-    listen_addr: server_addr.to_string(),
-  }
-  let c_opts = {
-    ..client_opts,
-    connect_addr: server_addr.to_string(),
-  }
+  let s_opts = { ..server_opts, listen_addr: server_addr.to_string(), }
+  let c_opts = { ..client_opts, connect_addr: server_addr.to_string(), }
   let (client_report, server_report) = @async.with_timeout(timeout_ms, () => {
     @async.with_task_group(group => {
       let server_task = group.spawn(() => {
@@ -304,7 +298,9 @@ async test "udp tunnel CLI 6: stray UDP datagram before handshake does not lock 
   let (client_report, server_report) = @async.with_timeout(12000, () => {
     @async.with_task_group(group => {
       let server_task = group.spawn(() => {
-        @moonsctp_udp_tunnel_example.run_server_with_socket(server_udp, server_opts)
+        @moonsctp_udp_tunnel_example.run_server_with_socket(
+          server_udp, server_opts,
+        )
       })
       @async.sleep(100)
       let garbage = @socket.UdpClient(server_addr)
@@ -418,15 +414,11 @@ async test "udp tunnel CLI 8: argument validation, overflow clamping and exit co
   // Exit codes: unknown subcommand / invalid address -> 2; bind conflict -> 1.
   assert_eq(@moonsctp_udp_tunnel_example.run_cli(["bogus"]), 2)
   assert_eq(
-    @moonsctp_udp_tunnel_example.run_cli([
-      "server", "--listen", "not-an-addr",
-    ]),
+    @moonsctp_udp_tunnel_example.run_cli(["server", "--listen", "not-an-addr"]),
     2,
   )
   assert_eq(
-    @moonsctp_udp_tunnel_example.run_cli([
-      "client", "--connect", "not-an-addr",
-    ]),
+    @moonsctp_udp_tunnel_example.run_cli(["client", "--connect", "not-an-addr"]),
     2,
   )
   let occupied = @socket.UdpServer(@socket.Addr::parse("127.0.0.1:0"))

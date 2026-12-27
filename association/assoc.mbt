@@ -1521,17 +1521,19 @@ fn Association::handle_packet_ex(
         match self.send_q {
           Some(sq) => {
             let outcome = sq.on_sack(sack, now_ms)
-            self.record_cwnd_change(
-              now_ms,
-              outcome.cwnd_before,
-              outcome.cwnd_after,
-              outcome.ssthresh_after,
-              if outcome.fast_rtx_triggered {
-                "fast_retransmit"
-              } else {
-                "sack"
-              },
-            )
+            if !self.multihomed() {
+              self.record_cwnd_change(
+                now_ms,
+                outcome.cwnd_before,
+                outcome.cwnd_after,
+                outcome.ssthresh_after,
+                if outcome.fast_rtx_triggered {
+                  "fast_retransmit"
+                } else {
+                  "sack"
+                },
+              )
+            }
             match outcome.rtt_sample {
               Some(sample) =>
                 self.record_rto_sample(
@@ -2104,6 +2106,7 @@ pub fn Association::tick(self : Association, now_ms : UInt64) -> Array[Event] {
             }
             self.t2_deadline_ms = Some(now_ms + self.ctrl_rto_ms)
             self.retransmissions = self.retransmissions + 1
+            self.record_retransmit(now_ms, 1, "t2_shutdown")
             self.encode_and_queue_infallible(self.peer_vtag, [
               @packet.Chunk::ShutdownAck,
             ])

@@ -6,7 +6,7 @@
 
 > MoonBit 生态首个完整覆盖 **Castagnoli CRC-32C（16 路切片查表，8/4/1 路尾部与 4 路标量参考）+ 无状态抗 SYN Flood HMAC-SHA256 4-Way Cookie 握手 + 全部 14 类 RFC 9260/3758 Chunk 编解码 + 多流独立交付（彻底消除队头阻塞）+ RFC 1982 32-bit TSN 回绕算术 + SACK / 拥塞控制 / RTO + RFC 3758 PR-SCTP `FORWARD_TSN` 部分可靠跳帧 + RFC 9260 多宿主多路径管理与故障切换** 的纯 MoonBit 传输层协议栈。填补 MoonBit **WebRTC DataChannel** 缺失的核心传输层拼图，一套核心代码原生运行于 **Wasm / JS / Native** 三端。
 
-> **当前开发版本：`v0.7.0`（MoonBit 1.0.0-rc3 迁移 + CRC-32C 16 路切片加速 + 可观测性快照/事件 + RFC 6951 双进程 UDP CLI + 属性/模糊测试 + 红队审计修复）**——修复红队报告全部 P1/P2/P3 与迁移报告 P2-2：`--streams` 透传与 `messages_sent` 语义、杂散 UDP 包不再锁死 server、Windows 无 server 时遵守 `--timeout`、重传事件去重与 PR-SCTP `Abandoned` 事件、`FORWARD_TSN` 增量、多宿主逐路径快照、jitter 排空窗口与 `SHUTDOWN-ACK-SENT` 捆绑块处理、基准/文档可复现性、`Config.cookie_secret` 私有化与脱敏 `Debug`。根包测试 **177 项**（三端），`examples/udp_tunnel` Native 测试 **12 项**。
+> **当前发布版本：`v0.7.0`（MoonBit 1.0.0-rc3 迁移 + CRC-32C 16 路切片加速 + 可观测性快照/事件 + RFC 6951 双进程 UDP CLI + 属性/模糊测试 + 红队审计修复）**——修复红队报告全部 P1/P2/P3 与迁移报告 P2-2：`--streams` 透传与 `messages_sent` 语义、杂散 UDP 包不再锁死 server、Windows 无 server 时遵守 `--timeout`、重传事件去重与 PR-SCTP `Abandoned` 事件、`FORWARD_TSN` 增量、多宿主逐路径快照、jitter 排空窗口与 `SHUTDOWN-ACK-SENT` 捆绑块处理、基准/文档可复现性、`Config.cookie_secret` 私有化与脱敏 `Debug`。根包测试 **177 项**（三端），`examples/udp_tunnel` Native 测试 **12 项**。
 
 - **v0.7.0 ABI 说明**：`association.Config` 由 `pub(all) struct` 收紧为抽象 `type Config`（字段私有，`cookie_secret` 不再可读；新增 `with_*` builder 与非敏感 getter，`Debug` 输出脱敏）；`ObservabilitySnapshot.paths`、`ReassemblyStats.latency_samples`、`ObservabilityEvent::Abandoned`、`PathSnapshot`、`AbandonEvent` 为公开 ABI 增量；既有 pub 方法/函数无删除或改签，`Config` 字段不再公开（有意的封装收紧）。
 - **在线零安装交互实验室（GitHub Pages）**：<https://coolrfuldarkness.github.io/moonsctp/>
@@ -177,7 +177,7 @@ moonsctp/
 ├── crc32c/              # 16 路切片查表 Castagnoli CRC-32C (RFC 9260 §6.8 / Appendix A) + 8/4 路对照
 ├── cookie/              # 纯 MoonBit HMAC-SHA256 无状态抗 SYN Flood 状态 Cookie
 ├── packet/              # 12B 公共头 + 全部 14 类 RFC 9260/3758 Chunk + RFC 1982 序列算术
-├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 22 大混沌网络仿真（含 7 项多宿主全链 chaos）+ 47 项安全对抗测试 + 10 项 RFC 9260 符合性表驱动测试 + 32 项多宿主专项测试 + 6 项可观测性测试 + 确定性模糊测试
+├── association/         # Sans-I/O SCTP/PR-SCTP 状态机 + 22 大混沌网络仿真（含 7 项多宿主全链 chaos）+ 47 项安全对抗测试 + 10 项 RFC 9260 符合性表驱动测试 + 32 项多宿主专项测试 + 7 项可观测性测试 + 确定性模糊测试
 ├── dcep/                # RFC 8831/8832 WebRTC DataChannel Establishment Protocol (PPID 50/51/53/56/57 + 6 类通道编解码 + DataChannelManager)
 ├── web_api/             # 面向浏览器/JS ESM 的纯 MoonBit 实验室导出包 (HOL / PR-SCTP / 红队演练)
 ├── cmd/main/            # 5 阶段一键可运行实景演示 CLI
@@ -186,7 +186,7 @@ moonsctp/
 ├── examples/
 │   ├── udp_tunnel/      # 独立 RFC 6951 SCTP-over-UDP 真实 OS 套接字环回隧道 + 双进程 CLI（Native moonbitlang/async，12 项测试）
 │   ├── web-demo/        # 零安装浏览器交互实验室 (GitHub Pages) + Node 22 ESM 冒烟脚本
-│   └── consumer/        # 独立外部消费工程（固定依赖 mooncakes.io 已发布 0.6.1 验证发布包；udp_tunnel 通过 moon.work 使用本地源码）
+│   └── consumer/        # 独立外部消费工程（固定依赖 mooncakes.io 已发布 0.7.0 验证发布包；udp_tunnel 通过 moon.work 使用本地源码）
 └── docs/
     ├── ARCHITECTURE.md      # 分层架构、RFC 9260/3758/1982 逐条款覆盖矩阵与范围边界
     ├── SECURITY_AUDIT.md    # 红队安全对抗审计与 7 项缺陷修复闭环实录
