@@ -52,10 +52,10 @@
 
 ---
 
-## 当前验证门禁结果（`v0.7.0`）
+## 当前验证门禁结果（`v0.7.1`）
 
 - `moon fmt --check` & `moon check -d`：**0 warnings, 0 errors**（含 `moon info` 零 `.mbti` 漂移）
-- `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**177/177 PASS**（含 **47 项独立安全对抗测试** + **22 大混沌网络仿真** + **10 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试** + **8 项 RFC 8831/8832 DCEP 测试** + **28 项 Layer 1 向量/编解码单测** + **7 项可观测性测试** + **4 项跨语言/桥接向量** + 根门面/Web API/基准自检）；`examples/udp_tunnel` Native **12/12 PASS**；26 项基准（19 `bench` + 7 `crc32c`）
+- `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**177/177 PASS**（含 **47 项独立安全对抗测试** + **22 大混沌网络仿真** + **10 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试**（`path_test` 10 + `multihoming_test` 6 + `multihoming_b3_test` 10 + `multihoming_wbtest` 6；另有 7 项多宿主全链 chaos 计入 22 大混沌仿真）+ **8 项 RFC 8831/8832 DCEP 测试** + **28 项 Layer 1 向量/编解码单测** + **7 项可观测性测试** + **4 项跨语言/桥接向量** + 根门面/Web API/基准自检）；`examples/udp_tunnel` Native **12/12 PASS**；26 项基准（19 `bench` + 7 `crc32c`）
 - `python harness/interop_wire.py`：**10/10 PASSED**（零依赖 Python 独立 RFC 9260 解包器与无表按位 CRC-32C 双向对拍）
 - Go `github.com/pion/sctp` 实时双向线级互操作（Linux CI `pion-sctp-interop`）：**2/2 BIDIRECTIONAL SUITES PASSED**（4-Way Cookie 握手 + 多流 DATA/SACK + RFC 8832 DCEP `DATA_CHANNEL_OPEN`/`ACK`）
 - GitHub Actions CI（Linux + Windows MSVC）：**100% PASS**
