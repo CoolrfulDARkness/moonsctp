@@ -52,10 +52,18 @@
 
 ---
 
-## 当前验证门禁结果（`v0.7.1`）
+## 当前验证门禁结果（`v0.7.2`）
 
 - `moon fmt --check` & `moon check -d`：**0 warnings, 0 errors**（含 `moon info` 零 `.mbti` 漂移）
 - `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**177/177 PASS**（含 **47 项独立安全对抗测试** + **22 大混沌网络仿真** + **10 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试**（`path_test` 10 + `multihoming_test` 6 + `multihoming_b3_test` 10 + `multihoming_wbtest` 6；另有 7 项多宿主全链 chaos 计入 22 大混沌仿真）+ **8 项 RFC 8831/8832 DCEP 测试** + **28 项 Layer 1 向量/编解码单测** + **7 项可观测性测试** + **4 项跨语言/桥接向量** + 根门面/Web API/基准自检）；`examples/udp_tunnel` Native **12/12 PASS**；26 项基准（19 `bench` + 7 `crc32c`）
 - `python harness/interop_wire.py`：**10/10 PASSED**（零依赖 Python 独立 RFC 9260 解包器与无表按位 CRC-32C 双向对拍）
 - Go `github.com/pion/sctp` 实时双向线级互操作（Linux CI `pion-sctp-interop`）：**2/2 BIDIRECTIONAL SUITES PASSED**（4-Way Cookie 握手 + 多流 DATA/SACK + RFC 8832 DCEP `DATA_CHANNEL_OPEN`/`ACK`）
 - GitHub Actions CI（Linux + Windows MSVC）：**100% PASS**
+
+---
+
+## `v0.7.2` 审计准备与部署控制（2026-12-29）
+
+- 新增 [`SECURITY.md`](../SECURITY.md)（私密漏洞披露、支持版本、范围与协调披露）与 [`docs/DEPLOYMENT_HARDENING.md`](DEPLOYMENT_HARDENING.md)（Native/隔离、`cookie_secret` 轮换、CSPRNG、限流/观测与 DTLS 外层控制清单）。
+- README / 文档树同步 `v0.7.2`；`moon.mod` 与 `examples/{consumer,udp_tunnel}` pin 更新为 `0.7.2`；库源码/ABI 与 `v0.7.1` 相同，`web_api/web_api.js` 501,629 B 保持不变。
+- 三端测试仍为 **177/177 PASS**（含 32 项多宿主专项口径）；`examples/udp_tunnel` Native 12/12、`harness/interop_wire.py` 10/10 与 Go `pion/sctp` 互操作口径不变。

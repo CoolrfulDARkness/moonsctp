@@ -1,8 +1,15 @@
-# MoonSCTP 前瞻开发路线图（Roadmap: `v0.7.0 → v1.0.0+`）
+# MoonSCTP 前瞻开发路线图（Roadmap: `v0.7.2 → v1.0.0+`）
 
 本路线图记录各阶段演进方向、验收门禁与交付状态（已交付的 `v0.4.0` 阶段 A 核心符合性、`v0.5.0`/`v0.5.1` 阶段 B 多宿主里程碑、`v0.6.0`/`v0.6.1` RFC 8831/8832 WebRTC DataChannel DCEP + Go `pion/sctp` 实时双向互操作及红队安全加固，以及 `v0.7.0` 16 路 CRC-32C、可观测性快照/事件、RFC 6951 双进程 UDP CLI 与红队修复详见 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) 与 [`docs/VERIFICATION_LOG.md`](VERIFICATION_LOG.md)），便于后续开发者或 AI 工程会话按阶段接续推进，同时始终守住核心协议栈（`crc32c`、`cookie`、`packet`、`association`、`dcep`）**零外部依赖、零 FFI、三端全兼容**的架构底线。
 
 ---
+
+## `v0.7.2`：安全披露与部署控制（2026-12-29）
+
+- [x] 新增 `SECURITY.md`（私密漏洞披露、支持版本、范围与协调披露）；
+- [x] 新增 `docs/DEPLOYMENT_HARDENING.md`（Native/隔离、`cookie_secret` 轮换、CSPRNG、限流/观测与 DTLS 外层控制清单）；
+- [x] README / 文档树同步 `0.7.2` 与安全/部署入口；
+- [x] 发布 `0.7.2`（库源码/ABI 与 `0.7.1` 相同；`web_api.js` 501,629 B 保持不变）。
 
 ## `v0.7.0`：CRC-32C 向量化加速、可观测性快照与双进程 UDP 实网工具
 
