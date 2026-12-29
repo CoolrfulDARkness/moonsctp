@@ -45,6 +45,7 @@ Out of scope (host/environment responsibilities):
 
 - [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) — internal red-team findings, fixes, and threat model.
 - [`docs/DEPLOYMENT_HARDENING.md`](docs/DEPLOYMENT_HARDENING.md) — runtime, CSPRNG/cookie-secret, rate-limit, and deployment controls.
+- [`docs/AUDIT_READINESS.md`](docs/AUDIT_READINESS.md) — reproducible evidence pack for an independent reviewer.
 - [`docs/VERIFICATION_LOG.md`](docs/VERIFICATION_LOG.md) — three-target tests, chaos/interop, fuzz, and benchmark records.
 - [`docs/DEFENSE_QA.md`](docs/DEFENSE_QA.md) — threat model and reviewer Q&A.
 

@@ -52,7 +52,7 @@
 
 ---
 
-## 当前验证门禁结果（`v0.7.2`）
+## 当前验证门禁结果（`v0.7.3`）
 
 - `moon fmt --check` & `moon check -d`：**0 warnings, 0 errors**（含 `moon info` 零 `.mbti` 漂移）
 - `moon test --target wasm -d` / `--target js -d` / `--target native -d`（MSVC）：**177/177 PASS**（含 **47 项独立安全对抗测试** + **22 大混沌网络仿真** + **10 项 RFC 9260 符合性表驱动测试** + **32 项多宿主专项测试**（`path_test` 10 + `multihoming_test` 6 + `multihoming_b3_test` 10 + `multihoming_wbtest` 6；另有 7 项多宿主全链 chaos 计入 22 大混沌仿真）+ **8 项 RFC 8831/8832 DCEP 测试** + **28 项 Layer 1 向量/编解码单测** + **7 项可观测性测试** + **4 项跨语言/桥接向量** + 根门面/Web API/基准自检）；`examples/udp_tunnel` Native **12/12 PASS**；26 项基准（19 `bench` + 7 `crc32c`）
@@ -67,3 +67,11 @@
 - 新增 [`SECURITY.md`](../SECURITY.md)（私密漏洞披露、支持版本、范围与协调披露）与 [`docs/DEPLOYMENT_HARDENING.md`](DEPLOYMENT_HARDENING.md)（Native/隔离、`cookie_secret` 轮换、CSPRNG、限流/观测与 DTLS 外层控制清单）。
 - README / 文档树同步 `v0.7.2`；`moon.mod` 与 `examples/{consumer,udp_tunnel}` pin 更新为 `0.7.2`；库源码/ABI 与 `v0.7.1` 相同，`web_api/web_api.js` 501,629 B 保持不变。
 - 三端测试仍为 **177/177 PASS**（含 32 项多宿主专项口径）；`examples/udp_tunnel` Native 12/12、`harness/interop_wire.py` 10/10 与 Go `pion/sctp` 互操作口径不变。
+
+---
+
+## `v0.7.3` 文档口径收敛与审计准备包（2026-12-29）
+
+- 新增 [`AUDIT_READINESS.md`](AUDIT_READINESS.md)（范围、证据矩阵、复现命令、仍待外部完成事项），并在 README / `SECURITY.md` 链接；
+- 修正 `docs/DEFENSE_QA.md` 遗留的 `v0.7.1` 当前口径为 `v0.7.3`；
+- `moon.mod` 与 `examples/{consumer,udp_tunnel}` pin 更新为 `0.7.3`；库源码/ABI 与 `v0.7.1` 相同，`web_api/web_api.js` 501,629 B 保持不变。
