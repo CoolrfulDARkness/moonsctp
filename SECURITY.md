@@ -4,7 +4,9 @@
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
-| `0.7.2` | **Current** | Security policy and deployment-hardening documentation; library code/ABI unchanged from `0.7.1` |
+| `0.7.4` | **Current** | Supported-version table correction and documentation convergence; library code/ABI unchanged from `0.7.1` |
+| `0.7.3` | Previous | Documentation convergence and audit-readiness pack |
+| `0.7.2` | Previous | Security policy and deployment-hardening documentation |
 | `0.7.1` | Previous | Multi-homing test-count documentation clarification |
 | `0.7.0` | Previous | CRC-32C 16-way slicing, observability, RFC 6951 UDP CLI, red-team hardening |
 | `<= 0.6.1` | Unsupported | Upgrade to the latest release |

@@ -75,3 +75,11 @@
 - 新增 [`AUDIT_READINESS.md`](AUDIT_READINESS.md)（范围、证据矩阵、复现命令、仍待外部完成事项），并在 README / `SECURITY.md` 链接；
 - 修正 `docs/DEFENSE_QA.md` 遗留的 `v0.7.1` 当前口径为 `v0.7.3`；
 - `moon.mod` 与 `examples/{consumer,udp_tunnel}` pin 更新为 `0.7.3`；库源码/ABI 与 `v0.7.1` 相同，`web_api/web_api.js` 501,629 B 保持不变。
+
+---
+
+## `v0.7.4` 文档口径收敛与支持版本表修正（2026-12-29）
+
+- `v0.7.3`：新增 [`AUDIT_READINESS.md`](AUDIT_READINESS.md) 并在 README / `SECURITY.md` 链接；修正 `docs/DEFENSE_QA.md` 遗留的 `v0.7.1` 当前口径为 `v0.7.3`；`moon.mod` 与示例 pin 更新为 `0.7.3`。
+- `v0.7.4`：修正 `SECURITY.md` 支持版本表仍将 `0.7.2` 标为 Current 的遗留口径，同步为 `0.7.4` 并补齐 `0.7.3` / `0.7.2` 历史行；`moon.mod` 与示例 pin 更新为 `0.7.4`。
+- 两个版本库源码/ABI 均与 `v0.7.1` 相同，`web_api/web_api.js` 501,629 B 保持不变；三端测试仍为 **177/177 PASS**，互操作与混沌口径不变。
